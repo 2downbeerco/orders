@@ -3481,7 +3481,8 @@ function _renderPage() {
 
 // ── Dashboard ─────────────────────────────────────────────────────────────
 let dashMonthOffset = 0;
-let dashView = 'week'; // 'week' or 'month'
+let dashView = 'week'; // 'week', 'month' or 'fy'
+let dashFyOffset = 0; // 0 = current Financial Year (April–March)
 let dashWeekOffset = 0; // 0 = current week
 let dashExpandedBar = null;
 
@@ -4412,6 +4413,12 @@ function pageDashboard() {
   const allDashOrders = [...orders, ...HISTORICAL_ORDERS].filter(o => o && o.barId && o.deliveryDate);
   const mStartTime = mStart.getTime(), mEndTime = mEnd.getTime();
   const wStartTime = wStart.getTime(), wEndTime = wEnd.getTime();
+  // Financial Year (April–March)
+  const fyStartYear = (now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1) + dashFyOffset;
+  const fStart = new Date(fyStartYear, 3, 1), fEnd = new Date(fyStartYear + 1, 3, 1);
+  const isCurrentFy = dashFyOffset === 0;
+  const fyLabel = `FY ${fyStartYear}-${String(fyStartYear+1).slice(2)}`;
+  const fyOrders = allDashOrders.filter(o=>{ const t=new Date(o.deliveryDate).getTime(); return t>=fStart.getTime()&&t<fEnd.getTime(); });
   const monthOrders = allDashOrders.filter(o=>{ const t=new Date(o.deliveryDate).getTime(); return t>=mStartTime&&t<mEndTime; });
   const weekOrders  = allDashOrders.filter(o=>{ const t=new Date(o.deliveryDate).getTime(); return t>=wStartTime&&t<wEndTime; });
 
@@ -4475,7 +4482,7 @@ function pageDashboard() {
     });
     return s;
   };
-  const summary = makeSummary(dashView==='week' ? weekOrders : monthOrders);
+  const summary = makeSummary(dashView==='week' ? weekOrders : dashView==='fy' ? fyOrders : monthOrders);
 
   // Orders list
   const barById = {};
@@ -4542,6 +4549,7 @@ function pageDashboard() {
     <div style="display:flex;background:var(--hover);border-radius:8px;padding:3px;gap:2px">
       <button class="btn btn-sm ${dashView==='week'?'btn-primary':'btn-ghost'}" onclick="dashView='week';renderPage()" style="border:none;padding:6px 16px">Week</button>
       <button class="btn btn-sm ${dashView==='month'?'btn-primary':'btn-ghost'}" onclick="dashView='month';renderPage()" style="border:none;padding:6px 16px">Month</button>
+      <button class="btn btn-sm ${dashView==='fy'?'btn-primary':'btn-ghost'}" onclick="dashView='fy';renderPage()" style="border:none;padding:6px 16px">FY</button>
     </div>`;
 
   if (dashView === 'week') {
@@ -4576,6 +4584,43 @@ function pageDashboard() {
           ${beerSummaryRows}
         </div>
       </div>`;
+  }
+
+  if (dashView === 'fy') {
+    const fyAssigned = fyOrders.filter(hasKegs);
+    const fyLitres = fyOrders.reduce((s,o)=>s+countLitres(o),0);
+    return `
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:20px;flex-wrap:wrap;gap:10px">
+      <div style="display:flex;align-items:center;gap:10px">
+        <button class="btn btn-ghost" onclick="dashFyOffset--;renderPage()" style="padding:6px 12px;font-size:16px">‹</button>
+        <div style="text-align:center;min-width:190px">
+          <div style="font-size:16px;font-weight:700;color:var(--accent)">${fyLabel}</div>
+          <div style="font-size:10px;color:var(--muted);margin-top:2px">${isCurrentFy?'CURRENT FY · ':''}APR ${fyStartYear} – MAR ${fyStartYear+1}</div>
+        </div>
+        <button class="btn btn-ghost" onclick="if(!${isCurrentFy}){dashFyOffset++;renderPage()}" style="padding:6px 12px;font-size:16px;${isCurrentFy?'opacity:0.3;cursor:default':''}">›</button>
+        ${!isCurrentFy?`<button class="btn btn-ghost" style="font-size:10px;padding:4px 10px" onclick="dashFyOffset=0;renderPage()">This FY</button>`:''}
+      </div>
+      ${toggleBtns}
+    </div>
+    <div class="grid5">
+      ${[
+        ['FY Orders',      fyAssigned.length, '#F5C842'],
+        ['Kegs Shipped',   fyOrders.reduce((s,o)=>s+countKegs(o),0), '#E87C3E'],
+        ['Litres Shipped', fyLitres+'L', '#A3C96B'],
+        ['Bars',           new Set(fyAssigned.map(o=>o.barId)).size, '#58A6FF'],
+        ['Avg L / Order',  fyAssigned.length ? Math.round(fyLitres/fyAssigned.length)+'L' : '-', '#E87C3E'],
+      ].map(([l,v,c])=>`<div class="stat-card"><div class="stat-num" style="color:${c}">${v}</div><div class="stat-lbl">${l}</div></div>`).join('')}
+    </div>
+    <div class="grid2">
+      <div class="card">
+        <div class="section-title">${fyLabel} Orders</div>
+        ${makeOrderList(fyOrders, 'No orders in this financial year')}
+      </div>
+      <div class="card">
+        <div class="section-title">Kegging Summary — ${fyLabel}</div>
+        ${beerSummaryRows}
+      </div>
+    </div>`;
   }
 
   // Month view
