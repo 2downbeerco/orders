@@ -4589,6 +4589,19 @@ function pageDashboard() {
   if (dashView === 'fy') {
     const fyAssigned = fyOrders.filter(hasKegs);
     const fyLitres = fyOrders.reduce((s,o)=>s+countLitres(o),0);
+    // Customers: regular bars + Patel (store) + unique events
+    const _patel = bars.find(b => (b.barName||'').toLowerCase().includes('patel provision'));
+    const _fyBarIds = new Set(), _fyEvents = new Set();
+    let _fyStore = 0;
+    fyAssigned.forEach(o => {
+      const b = barById[o.barId] || {};
+      if (b.isEvent) _fyEvents.add(((o.eventName||'').trim().toLowerCase()) || '(unnamed)');
+      else if (_patel && o.barId === _patel.id) _fyStore = 1;
+      else _fyBarIds.add(o.barId);
+    });
+    const _nBars = _fyBarIds.size, _nEv = _fyEvents.size;
+    const _sm = t => `<span style="font-size:13px;font-weight:600;color:var(--muted)"> ${t}</span>`;
+    const fyCustomers = `${_nBars}${_sm('bar'+(_nBars!==1?'s':''))}` + (_fyStore ? ` + 1${_sm('store')}` : '') + (_nEv ? ` + ${_nEv}${_sm('event'+(_nEv!==1?'s':''))}` : '');
     return `
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:20px;flex-wrap:wrap;gap:10px">
       <div style="display:flex;align-items:center;gap:10px">
@@ -4607,7 +4620,7 @@ function pageDashboard() {
         ['FY Orders',      fyAssigned.length, '#F5C842'],
         ['Kegs Shipped',   fyOrders.reduce((s,o)=>s+countKegs(o),0), '#E87C3E'],
         ['Litres Shipped', fyLitres+'L', '#A3C96B'],
-        ['Bars',           new Set(fyAssigned.map(o=>o.barId)).size, '#58A6FF'],
+        ['Customers',      `<span style="white-space:nowrap">${fyCustomers}</span>`, '#58A6FF'],
         ['Avg L / Order',  fyAssigned.length ? Math.round(fyLitres/fyAssigned.length)+'L' : '-', '#E87C3E'],
       ].map(([l,v,c])=>`<div class="stat-card"><div class="stat-num" style="color:${c}">${v}</div><div class="stat-lbl">${l}</div></div>`).join('')}
     </div>
