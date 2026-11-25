@@ -8257,7 +8257,13 @@ function renderInvTotal(entityTabBar, viewToggle, periodNav, wStart, wEnd, mStar
   const inPeriod = o => { const d = new Date(o.deliveryDate); return invView === 'week' ? (d >= wStart && d < wEnd) : invView === 'fy' ? (d >= fStart && d < fEnd) : (d >= mStart && d < mEnd); };
   const streams = [];   // { label, mrp, svc, gst, note }
   let totLitres = 0;
-  const ordLitres = o => (o.items||[]).reduce((s,i)=>s+(Number(i.qty)||0)*(Number(i.size)||0),0);
+  // Litres actually shipped (same rule as the Dashboard): live orders count the litres filled into
+  // their assigned kegs (nothing until kegs are assigned); historical orders count qty × actual/keg volume.
+  const ordLitres = o => {
+    if (!o) return 0;
+    if (o.source === 'historical') return (o.items||[]).reduce((s,i)=>s+(Number(i.qty)||0)*(Number(i.actualVol||i.size)||0),0);
+    return (o.assignedKegs||[]).reduce((s,ak)=>s+(ak.fills||[]).reduce((s2,f)=>s2+(Number(f.litres)||0),0),0);
+  };
 
   // 1) Bars — SAGA and Two Down (Patel and Events are already excluded from barOrders)
   const barStream = { saga:{label:'Bars — SAGA GYPSY', mrp:0, svc:0, gst:0}, td:{label:'Bars — TWO DOWN', mrp:0, svc:0, gst:0} };
@@ -8291,7 +8297,7 @@ function renderInvTotal(entityTabBar, viewToggle, periodNav, wStart, wEnd, mStar
   [...orders, ...HISTORICAL_ORDERS].filter(o => o.barId === patelBar.id && inPeriod(o)).forEach(o => {
     const hist = HISTORICAL_INV_DATA[o.id];
     const litres = (o.items||[]).reduce((s,i)=>s+(i.qty*i.size),0);
-    totLitres += litres;
+    totLitres += ordLitres(o);
     pMrp += hist ? (hist.mrpAmount||0) : Math.ceil(MRP_PER_LITRE*1.02*litres);
   });
   let pSvc = 0, pGst = 0, pNote = 'Service is entered per month — shown in Month and FY views only';
