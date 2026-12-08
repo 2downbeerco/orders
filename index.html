@@ -8245,7 +8245,7 @@ function pageInvoicing() {
     }
     if (invView === 'month') {
       const mk = mks[0], sv = patelMonthlyService['bw:'+mk] || {};
-      bwEntry = `<div class="card" style="margin-bottom:20px"><div class="section-title">Gross collected — BW Khar bill amount for the month (used for Total Revenue)</div>
+      bwEntry = `<div class="card" style="margin-bottom:20px"><div class="section-title">Revenue — BW Khar Bill Amount minus VAT, for the month (used for Total Revenue)</div>
         <div><label class="lbl">${monthLabel}</label><div style="display:flex;gap:8px;align-items:center">
           <input type="number" min="0" class="inp" style="width:160px" placeholder="0" value="${sv.g||''}" data-patel-g="bw:${mk}">
           <button class="btn btn-primary btn-sm" onclick="savePatelHalf('bw:${mk}','g',this)">Save</button></div></div></div>`;
@@ -8276,7 +8276,7 @@ function pageInvoicing() {
       </div>
       ${invEntityTab==='BWKHAR' ? `
       <div class="card" style="padding:16px;text-align:center">
-        <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">Gross Collected</div>
+        <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">Revenue (Bill − VAT)</div>
         <div style="font-size:20px;font-weight:700">₹${fmt2tot(bwGrossT)}</div>
       </div>` : ''}
       ${invEntityTab==='SAGA' ? `
@@ -8333,6 +8333,8 @@ function renderInvTotal(entityTabBar, viewToggle, periodNav, wStart, wEnd, mStar
 
   // 1) Bars — SAGA and Two Down (Patel and Events are already excluded from barOrders)
   const barStream = { saga:{label:'Bars — SAGA GYPSY', mrp:0, svc:0, gst:0}, td:{label:'Bars — TWO DOWN', mrp:0, svc:0, gst:0} };
+  const bwStream = { label:'BW Khar', mrp:0, svc:0, gst:0 };   // store: revenue is its gross collected (sheet's Bill Amount)
+  const bwBill = {};                                           // billable (MRP + service) by month, for months with no gross entered
   barOrders.forEach(o => {
     const b = bars.find(x=>x.id===o.barId)||{};
     const rc = rateCard[b.id]||{};
@@ -8349,8 +8351,10 @@ function renderInvTotal(entityTabBar, viewToggle, periodNav, wStart, wEnd, mStar
       svc = parseFloat((g - (Number(inv.svcDiscount)||0)).toFixed(2));
     }
     totLitres += ordLitres(o);
-    const t = entity === SAGA ? barStream.saga : barStream.td;
+    const isBw = isBwKhar(b);
+    const t = isBw ? bwStream : (entity === SAGA ? barStream.saga : barStream.td);
     t.mrp += mrp; t.svc += svc; t.gst += gstIn(svc, entity);
+    if (isBw) { const mk = String(o.deliveryDate||'').slice(0,7); bwBill[mk] = (bwBill[mk]||0) + mrp + svc; }
   });
   streams.push(barStream.saga, barStream.td);
 
@@ -8410,15 +8414,20 @@ function renderInvTotal(entityTabBar, viewToggle, periodNav, wStart, wEnd, mStar
   }
   streams.push({ label:'Patel Provision Stores', mrp:pMrp, svc:pSvc, gst:pGst, rev:pRev, note:pNote });
 
-  // BW Khar: revenue is the gross collected (sheet's Bill Amount), not its billable amount. Its billable
-  // amount is already inside the bar rows above, so this row only carries the difference for months that
-  // have a gross figure entered (nothing in Week view).
-  if (invView !== 'week') {
-    const bwBill = {};
-    barOrders.forEach(o => { const b = bars.find(x=>x.id===o.barId)||{}; if (!isBwKhar(b)) return; const mk = String(o.deliveryDate||'').slice(0,7); const bl = invOrderBill(o); bwBill[mk] = (bwBill[mk]||0) + bl.mrp + bl.svc; });
-    let adj = 0, gTot = 0;
-    bwMonthKeys(fStart, selDate).forEach(k => { const g = bwGrossOf(k); if (g > 0) { adj += g - (bwBill[k]||0); gTot += g; } });
-    if (gTot > 0) streams.push({ label:'BW Khar — gross collected adjustment', mrp:0, svc:0, gst:0, rev:adj, note:`Revenue is BW Khar's gross collected (₹${fmt2(gTot)}) instead of its billable amount in the bar rows above` });
+  // BW Khar: revenue is the gross collected (the sheet's Bill Amount) for each month that has one, otherwise
+  // that month's billable amount. Week view has no monthly figures, so it stays billable.
+  {
+    let rev = bwStream.mrp + bwStream.svc, gTot = 0;
+    if (invView !== 'week') {
+      rev = 0;
+      const mks = bwMonthKeys(fStart, selDate);
+      mks.forEach(k => { const g = bwGrossOf(k); gTot += g; rev += g > 0 ? g : (bwBill[k]||0); });
+    }
+    if (rev > 0 || bwStream.mrp + bwStream.svc > 0) {
+      bwStream.rev = rev;
+      bwStream.note = gTot > 0 ? 'Revenue = Bill Amount minus VAT (BW Khar sheet)' : 'No gross entered — billable amount used';
+      streams.push(bwStream);
+    }
   }
 
   // 3) Events — MRP and Service typed per event order
