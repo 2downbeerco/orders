@@ -4499,6 +4499,13 @@ function pageDashboard() {
     });
     return Object.entries(t).sort((a,b)=>b[1].litres-a[1].litres);
   };
+  // A bar whose name starts with "Event " (e.g. "Event Raheja") is an event, named by the rest of its name.
+  const evName = o => {
+    const b = barById[o.barId] || {};
+    if (b.isEvent) return ((o.eventName||'').trim());
+    const m = /^event\s+(.+)$/i.exec((b.barName||'').trim());
+    return m ? m[1].trim() : null;
+  };
   const makeOrderList = (orderList, emptyMsg, cumulative) => {
     if (!orderList.length) return `<div class="empty">${emptyMsg}</div>`;
     const barMap = {};
@@ -4507,8 +4514,9 @@ function pageDashboard() {
       const bid = o.barId;
       const bObj = barById[bid]||{barName:'Unknown',id:bid};
       // FY view: each event is its own row (Events – Cerana), everything else per bar/store
-      const key = (cumulative && bObj.isEvent) ? 'ev:'+((o.eventName||'').trim().toLowerCase()||'(unnamed)') : bid;
-      if (!barMap[key]) barMap[key] = { bar: (cumulative && bObj.isEvent) ? {...bObj, id:key, barName:'Event – '+((o.eventName||'').trim()||'Unnamed Event')} : bObj, orders:[] };
+      const _en = cumulative ? evName(o) : null;
+      const key = (_en !== null) ? 'ev:'+(_en.toLowerCase()||'(unnamed)') : bid;
+      if (!barMap[key]) barMap[key] = { bar: (_en !== null) ? {...bObj, id:key, isEvent:true, barName:'Event – '+(_en||'Unnamed Event')} : bObj, orders:[] };
       barMap[key].orders.push(o);
     });
     return Object.values(barMap)
@@ -4615,7 +4623,8 @@ function pageDashboard() {
     let _fyStore = 0;
     fyAssigned.forEach(o => {
       const b = barById[o.barId] || {};
-      if (b.isEvent) _fyEvents.add(((o.eventName||'').trim().toLowerCase()) || '(unnamed)');
+      const _en = evName(o);
+      if (_en !== null) _fyEvents.add(_en.toLowerCase() || '(unnamed)');
       else if (_patel && o.barId === _patel.id) _fyStore = 1;
       else _fyBarIds.add(o.barId);
     });
