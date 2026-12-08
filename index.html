@@ -4625,18 +4625,19 @@ function pageDashboard() {
     const fyLitres = fyOrders.reduce((s,o)=>s+countLitres(o),0);
     // Customers: regular bars + Patel (store) + unique events
     const _patel = bars.find(b => (b.barName||'').toLowerCase().includes('patel provision'));
-    const _fyBarIds = new Set(), _fyEvents = new Set();
-    let _fyStore = 0;
+    const _fyBarIds = new Set(), _fyEvents = new Set(), _fyStores = new Set();
+    // Stores: Patel, BW Khar and Downpour (billing differs between them; this only groups the Customers count)
+    const _isStore = o => (_patel && o.barId === _patel.id) || /^(bw khar|downpour|seasons wine)\b/i.test(((barById[o.barId]||{}).barName||'').trim());
     fyAssigned.forEach(o => {
       const b = barById[o.barId] || {};
       const _en = evName(o);
       if (_en !== null) _fyEvents.add(_en.toLowerCase() || '(unnamed)');
-      else if (_patel && o.barId === _patel.id) _fyStore = 1;
+      else if (_isStore(o)) _fyStores.add(o.barId);
       else _fyBarIds.add(o.barId);
     });
-    const _nBars = _fyBarIds.size, _nEv = _fyEvents.size;
+    const _nBars = _fyBarIds.size, _nEv = _fyEvents.size, _nSt = _fyStores.size;
     const _sm = t => `<span style="font-size:13px;font-weight:600;color:var(--muted)"> ${t}</span>`;
-    const fyCustomers = `${_nBars}${_sm('bar'+(_nBars!==1?'s':''))}` + (_fyStore ? ` + 1${_sm('store')}` : '') + (_nEv ? ` + ${_nEv}${_sm('event'+(_nEv!==1?'s':''))}` : '');
+    const fyCustomers = `${_nBars}${_sm('bar'+(_nBars!==1?'s':''))}` + (_nSt ? ` + ${_nSt}${_sm('store'+(_nSt!==1?'s':''))}` : '') + (_nEv ? ` + ${_nEv}${_sm('event'+(_nEv!==1?'s':''))}` : '');
     return `
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:20px;flex-wrap:wrap;gap:10px">
       <div style="display:flex;align-items:center;gap:10px">
