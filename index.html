@@ -4461,7 +4461,8 @@ function pageDashboard() {
           if (!s[bc]) s[bc]={_20:0,_50:0,_litres:0};
           s[bc]._20 += i.size===20?i.qty:0;
           s[bc]._50 += i.size===50?i.qty:0;
-          s[bc]._litres += (i.size||0)*(i.qty||0);
+          // litres actually filled (actualVol), falling back to the nominal keg size when none was logged
+          s[bc]._litres += (Number(i.actualVol||i.size)||0)*(Number(i.qty)||0);
         });
       } else {
         (o.assignedKegs||[]).forEach(a => {
@@ -4575,7 +4576,7 @@ function pageDashboard() {
       <div style="font-size:12px;text-align:right">
         <span style="color:var(--muted)">20L:</span> <b>${s._20}</b> &nbsp;·&nbsp;
         <span style="color:var(--muted)">50L:</span> <b>${s._50}</b> &nbsp;·&nbsp;
-        <span style="color:var(--muted)">Litres:</span> <b>${s._litres}L</b>
+        <span style="color:var(--muted)">Litres:</span> <b>${Math.round(s._litres*10)/10}L</b>
       </div>
     </div>`).join('') || `<div class="empty" style="padding:20px">No orders</div>`;
 
