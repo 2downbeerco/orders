@@ -7930,6 +7930,7 @@ function saveRateCardBar(barId) {
 // gross amount to discount from — the invoicer types the final figures directly.
 let invData = {};
 let invWeekOffset = 0;
+let invBarsOpen = false;   // Total Revenue: Bars line expanded?
 let invStoresOpen = false; // Total Revenue: Stores line expanded?
 let invStoreSel = 'PATEL'; // last-used store under the Stores tab
 let invEntityTab = 'SAGA'; // 'SAGA', 'TWODOWN', 'PERBAR', 'PATEL', 'BWKHAR', 'STORES', 'EVENTS' or 'TOTAL'
@@ -8459,6 +8460,17 @@ function renderInvTotal(entityTabBar, viewToggle, periodNav, wStart, wEnd, mStar
   streams.push({ label:'Events', mrp:eMrp, svc:eSvc, gst:eGst, note:'' });
 
   const revOf = x => x.rev !== undefined ? x.rev : x.mrp + x.svc;
+  // Bars — SAGA GYPSY and Bars — TWO DOWN are shown as one clickable "Bars" line that expands into the two
+  {
+    const labels = ['Bars — SAGA GYPSY','Bars — TWO DOWN'];
+    const kids = streams.filter(x => labels.includes(x.label)).map(x => ({...x, label: x.label.replace('Bars — ','')}));
+    if (kids.length) {
+      const at = streams.findIndex(x => labels.includes(x.label));
+      const rest = streams.filter(x => !labels.includes(x.label));
+      rest.splice(at, 0, { label:'Bars', mrp:kids.reduce((t,x)=>t+x.mrp,0), svc:kids.reduce((t,x)=>t+x.svc,0), gst:kids.reduce((t,x)=>t+x.gst,0), rev:kids.reduce((t,x)=>t+revOf(x),0), children:kids, toggle:'bars' });
+      streams.length = 0; streams.push(...rest);
+    }
+  }
   // Patel, BW Khar and Other Stores are shown as one clickable "Stores" line that expands into the three
   {
     const labels = ['Patel Provision Stores','BW Khar','Other Stores'];
@@ -8466,7 +8478,7 @@ function renderInvTotal(entityTabBar, viewToggle, periodNav, wStart, wEnd, mStar
     if (kids.length) {
       const at = streams.indexOf(kids[0]);
       const rest = streams.filter(x => !labels.includes(x.label));
-      rest.splice(at, 0, { label:'Stores', mrp:kids.reduce((t,x)=>t+x.mrp,0), svc:kids.reduce((t,x)=>t+x.svc,0), gst:kids.reduce((t,x)=>t+x.gst,0), rev:kids.reduce((t,x)=>t+revOf(x),0), children:kids });
+      rest.splice(at, 0, { label:'Stores', mrp:kids.reduce((t,x)=>t+x.mrp,0), svc:kids.reduce((t,x)=>t+x.svc,0), gst:kids.reduce((t,x)=>t+x.gst,0), rev:kids.reduce((t,x)=>t+revOf(x),0), children:kids, toggle:'stores' });
       streams.length = 0; streams.push(...rest);
     }
   }
@@ -8499,13 +8511,13 @@ function renderInvTotal(entityTabBar, viewToggle, periodNav, wStart, wEnd, mStar
         <table class="tbl">
           <thead><tr><th>Stream</th><th style="text-align:right">MRP Bill</th><th style="text-align:right">Service Bill</th><th style="text-align:right">Revenue</th><th style="text-align:right">GST</th></tr></thead>
           <tbody>${streams.map(x=>{
-            const row = (y, kid) => `<tr${y.children?` onclick="invStoresOpen=!invStoresOpen;_renderPage()" style="cursor:pointer"`:''}>
-            <td${kid?' style="padding-left:34px"':''}><div style="font-weight:${kid?500:600};${kid?'font-size:13px':''}">${y.children?`<span style="display:inline-block;width:16px;color:var(--muted)">${invStoresOpen?'▼':'▶'}</span>`:''}${y.label}</div>${y.note?`<div style="font-size:11px;color:var(--muted)${y.children?'':''}">${y.note}</div>`:''}</td>
+            const row = (y, kid) => `<tr${y.children?` onclick="${y.toggle==='bars'?'invBarsOpen':'invStoresOpen'}=!${y.toggle==='bars'?'invBarsOpen':'invStoresOpen'};_renderPage()" style="cursor:pointer"`:''}>
+            <td${kid?' style="padding-left:34px"':''}><div style="font-weight:${kid?500:600};${kid?'font-size:13px':''}">${y.children?`<span style="display:inline-block;width:16px;color:var(--muted)">${(y.toggle==='bars'?invBarsOpen:invStoresOpen)?'▼':'▶'}</span>`:''}${y.label}</div>${y.note?`<div style="font-size:11px;color:var(--muted)${y.children?'':''}">${y.note}</div>`:''}</td>
             <td style="font-family:monospace;text-align:right">₹${fmt2(y.mrp)}</td>
             <td style="font-family:monospace;text-align:right">₹${fmt2(y.svc)}</td>
             <td style="font-family:monospace;text-align:right;font-weight:700">₹${fmt2(revOf(y))}</td>
             <td style="font-family:monospace;text-align:right;color:var(--muted)">₹${fmt2(y.gst)}</td></tr>`;
-            return row(x,false) + ((x.children && invStoresOpen) ? x.children.map(k=>row(k,true)).join('') : '');
+            return row(x,false) + ((x.children && (x.toggle==='bars'?invBarsOpen:invStoresOpen)) ? x.children.map(k=>row(k,true)).join('') : '');
           }).join('')}</tbody>
           <tfoot><tr style="font-weight:700"><td>Total</td>
             <td style="font-family:monospace;text-align:right">₹${fmt2(tMrp)}</td>
