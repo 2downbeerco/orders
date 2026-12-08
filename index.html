@@ -8451,15 +8451,16 @@ function renderInvTotal(entityTabBar, viewToggle, periodNav, wStart, wEnd, mStar
   if (otherStoreStream.mrp + otherStoreStream.svc > 0) streams.push(otherStoreStream);
 
   // 3) Events — MRP and Service typed per event order
-  let eMrp = 0, eSvc = 0, eGst = 0;
+  let eMrp = 0, eSvc = 0, eGst = 0, eRev = 0, eGross = false;
   [...orders, ...HISTORICAL_ORDERS].filter(o => invEventName(o) !== null && inPeriod(o)).forEach(o => {
     const b = bars.find(x=>x.id===o.barId)||{};
     const eb = invEventBill(o);
     const m = eb.mrp, sv = eb.svc;
     totLitres += ordLitres(o);
     eMrp += m; eSvc += sv; eGst += gstIn(sv, orderInvoiceEntity(o, b));
+    eRev += invEventRev(o); if (Number((invData[o.id]||{}).grossManual)>0) eGross = true;
   });
-  streams.push({ label:'Events', mrp:eMrp, svc:eSvc, gst:eGst, note:'' });
+  streams.push({ label:'Events', mrp:eMrp, svc:eSvc, gst:eGst, rev:eRev, note: eGross ? 'Revenue = gross collected where entered (before commission), otherwise MRP + Service' : '' });
 
   const revOf = x => x.rev !== undefined ? x.rev : x.mrp + x.svc;
   // Bars — SAGA GYPSY and Bars — TWO DOWN are shown as one clickable "Bars" line that expands into the two
@@ -8735,6 +8736,7 @@ function renderInvEvents(entityTabBar, viewToggle, periodNav, wStart, wEnd, mSta
     const eb = invEventBill(o);
     const mrpManual = eb.mrp;
     const svcManual = eb.svc;
+    const grossManual = Number((invData[o.id]||{}).grossManual)||0;
     const itemSummary = (o.items||[]).map(i=>`${i.qty}×${i.size}L ${i.beer}`).join(', ');
     const litres = eventLitres(o);
     return `<tr>
@@ -8751,6 +8753,10 @@ function renderInvEvents(entityTabBar, viewToggle, periodNav, wStart, wEnd, mSta
         <input type="number" min="0" class="inp" style="width:110px;font-size:12px;padding:4px 8px;text-align:right"
           value="${svcManual||''}" placeholder="0" data-inv-svcmanual="${o.id}">
       </td>
+      <td style="text-align:right">
+        <input type="number" min="0" class="inp" style="width:110px;font-size:12px;padding:4px 8px;text-align:right"
+          value="${grossManual||''}" placeholder="MRP + Svc" data-inv-grossmanual="${o.id}">
+      </td>
       <td>
         <button class="btn btn-primary btn-sm" onclick="saveInvEventRow('${o.id}')">Save</button>
       </td>
@@ -8766,8 +8772,8 @@ function renderInvEvents(entityTabBar, viewToggle, periodNav, wStart, wEnd, mSta
     if (done.has(n)) return;
     done.add(n);
     const grp = periodOrders.filter(x => invEventName(x) === n);
-    let m = 0, sv = 0, L = 0;
-    grp.forEach(x => { const eb = invEventBill(x); m += eb.mrp; sv += eb.svc; L += (eventLitres(x)||0); });
+    let m = 0, sv = 0, L = 0, gr = 0;
+    grp.forEach(x => { const eb = invEventBill(x); m += eb.mrp; sv += eb.svc; L += (eventLitres(x)||0); gr += invEventRev(x); });
     const open = !!invEventsOpen[n];
     const dates = grp.map(x=>x.deliveryDate).sort();
     rowsOut.push(`<tr style="cursor:pointer" onclick="invEventsOpen['${n}']=!invEventsOpen['${n}'];_renderPage()">
@@ -8776,15 +8782,17 @@ function renderInvEvents(entityTabBar, viewToggle, periodNav, wStart, wEnd, mSta
       <td style="text-align:right;font-family:monospace;font-size:13px;font-weight:700">${L.toLocaleString('en-IN',{maximumFractionDigits:1})}L</td>
       <td style="text-align:right;font-family:monospace;font-size:13px;font-weight:700">₹${fmt2(m)}</td>
       <td style="text-align:right;font-family:monospace;font-size:13px;font-weight:700">₹${fmt2(sv)}</td>
+      <td style="text-align:right;font-family:monospace;font-size:13px;font-weight:700">₹${fmt2(gr)}</td>
       <td></td></tr>` + (open ? grp.map(x=>orderRow(x, true)).join('') : ''));
   });
   const rows = rowsOut.join('');
 
-  let totalMrp = 0, totalSvc = 0;
+  let totalMrp = 0, totalSvc = 0, totalRev = 0;
   periodOrders.forEach(o => {
     const eb = invEventBill(o);
     totalMrp += eb.mrp;
     totalSvc += eb.svc;
+    totalRev += invEventRev(o);
   });
 
   const periodLabel = invView === 'week' ? weekLabel : monthLabel;
@@ -8794,7 +8802,7 @@ function renderInvEvents(entityTabBar, viewToggle, periodNav, wStart, wEnd, mSta
       ${periodNav}
       <div style="margin-left:auto;display:flex;align-items:center;gap:12px">
         ${viewToggle}
-        <span style="font-size:12px;color:var(--muted)">MRP & Service per event — typed amounts override the order's normal billing</span>
+        <span style="font-size:12px;color:var(--muted)">MRP & Service per event (typed amounts override the order's normal billing). Gross Revenue, if entered, is the revenue counted — before commission</span>
       </div>
     </div>
     ${entityTabBar}
@@ -8809,7 +8817,7 @@ function renderInvEvents(entityTabBar, viewToggle, periodNav, wStart, wEnd, mSta
       </div>
       <div class="card" style="padding:16px;text-align:center">
         <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">Total Revenue</div>
-        <div style="font-size:20px;font-weight:700">₹${fmt2(totalMrp+totalSvc)}</div>
+        <div style="font-size:20px;font-weight:700">₹${fmt2(totalRev)}</div>
       </div>
     </div>
     <div class="card" style="padding:0">
@@ -8820,9 +8828,10 @@ function renderInvEvents(entityTabBar, viewToggle, periodNav, wStart, wEnd, mSta
             <th style="text-align:right">Litres Sold</th>
             <th style="text-align:right">MRP Amount</th>
             <th style="text-align:right">Service Amount</th>
+            <th style="text-align:right">Gross Revenue</th>
             <th></th>
           </tr></thead>
-          <tbody>${rows || `<tr><td colspan="5" class="empty">No event orders for this ${invView}</td></tr>`}</tbody>
+          <tbody>${rows || `<tr><td colspan="6" class="empty">No event orders for this ${invView}</td></tr>`}</tbody>
         </table>
       </div>
     </div>`;
@@ -8831,7 +8840,9 @@ function renderInvEvents(entityTabBar, viewToggle, periodNav, wStart, wEnd, mSta
 function saveInvEventRow(orderId) {
   const mrpInp = document.querySelector(`input[data-inv-mrpmanual="${orderId}"]`);
   const svcInp = document.querySelector(`input[data-inv-svcmanual="${orderId}"]`);
+  const grossInp = document.querySelector(`input[data-inv-grossmanual="${orderId}"]`);
   if (!invData[orderId]) invData[orderId] = {};
+  if (grossInp) invData[orderId].grossManual = Number(grossInp.value)||0;
   if (mrpInp) invData[orderId].mrpManual = Number(mrpInp.value)||0;
   if (svcInp) invData[orderId].svcManual = Number(svcInp.value)||0;
   saveInvData();
@@ -9030,6 +9041,13 @@ function invEventBill(o) {
   const inv = invData[o.id]||{};
   if (inv.mrpManual !== undefined || inv.svcManual !== undefined) return { mrp:Number(inv.mrpManual)||0, svc:Number(inv.svcManual)||0 };
   return invOrderBill(o);
+}
+// Event revenue: the gross collected (typed per order, before commission) when entered, otherwise MRP + Service.
+function invEventRev(o) {
+  const g = Number((invData[o.id]||{}).grossManual)||0;
+  if (g > 0) return g;
+  const eb = invEventBill(o);
+  return eb.mrp + eb.svc;
 }
 // BW Khar: gross collected (the sheet's Bill Amount) is kept per month, key "bw:YYYY-MM" -> {g} in patelMonthlyService.
 function bwMonthKeys(fStart, selDate) {
