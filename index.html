@@ -7930,6 +7930,7 @@ function saveRateCardBar(barId) {
 // gross amount to discount from — the invoicer types the final figures directly.
 let invData = {};
 let invWeekOffset = 0;
+let invStoreSel = 'PATEL'; // last-used store under the Stores tab
 let invEntityTab = 'SAGA'; // 'SAGA', 'TWODOWN', 'PERBAR', 'PATEL', 'BWKHAR', 'STORES', 'EVENTS' or 'TOTAL'
 let invPerBarExpanded = null;
 let invView = 'week'; // 'week' or 'month' — shared across all tabs
@@ -8068,6 +8069,15 @@ function pageInvoicing() {
     return tb.localeCompare(ta);
   });
 
+  // Stores tab: Patel, BW Khar and Other Stores (Downpour, Seasons Wine) live under one tab with a selector
+  const STORE_TABS = [['PATEL','Patel Provision Stores'],['BWKHAR','BW Khar'],['STORES','Other Stores']];
+  const inStoreTab = STORE_TABS.some(t=>t[0]===invEntityTab);
+  if (inStoreTab) invStoreSel = invEntityTab;
+  const storeSubBar = inStoreTab ? `
+    <div style="display:flex;gap:6px;margin:-6px 0 16px;flex-wrap:wrap;align-items:center">
+      <span style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-right:4px">Store</span>
+      ${STORE_TABS.map(([k,l])=>`<button class="btn btn-sm ${invEntityTab===k?'btn-primary':'btn-ghost'}" onclick="invEntityTab='${k}';_renderPage()" style="padding:5px 14px;font-size:12px">${l}</button>`).join('')}
+    </div>` : '';
   // Entity tabs
   const entityTabBar = `
     <div style="display:flex;gap:2px;background:var(--hover);border-radius:8px;padding:3px;width:fit-content;margin-bottom:16px;flex-wrap:wrap">
@@ -8077,17 +8087,13 @@ function pageInvoicing() {
         onclick="invEntityTab='TWODOWN';_renderPage()" style="border:none;padding:6px 16px;font-size:13px">TWO DOWN</button>
       <button class="btn btn-sm ${invEntityTab==='PERBAR'?'btn-primary':'btn-ghost'}"
         onclick="invEntityTab='PERBAR';_renderPage()" style="border:none;padding:6px 16px;font-size:13px">Per Bar</button>
-      <button class="btn btn-sm ${invEntityTab==='PATEL'?'btn-primary':'btn-ghost'}"
-        onclick="invEntityTab='PATEL';_renderPage()" style="border:none;padding:6px 16px;font-size:13px">Patel Provision Stores</button>
-      <button class="btn btn-sm ${invEntityTab==='BWKHAR'?'btn-primary':'btn-ghost'}"
-        onclick="invEntityTab='BWKHAR';_renderPage()" style="border:none;padding:6px 16px;font-size:13px">BW Khar</button>
-      <button class="btn btn-sm ${invEntityTab==='STORES'?'btn-primary':'btn-ghost'}"
-        onclick="invEntityTab='STORES';_renderPage()" style="border:none;padding:6px 16px;font-size:13px">Other Stores</button>
+      <button class="btn btn-sm ${inStoreTab?'btn-primary':'btn-ghost'}"
+        onclick="invEntityTab=invStoreSel;_renderPage()" style="border:none;padding:6px 16px;font-size:13px">Stores</button>
       <button class="btn btn-sm ${invEntityTab==='EVENTS'?'btn-primary':'btn-ghost'}"
         onclick="invEntityTab='EVENTS';_renderPage()" style="border:none;padding:6px 16px;font-size:13px">Events</button>
       <button class="btn btn-sm ${invEntityTab==='TOTAL'?'btn-primary':'btn-ghost'}"
         onclick="invEntityTab='TOTAL';_renderPage()" style="border:none;padding:6px 16px;font-size:13px">Total Revenue</button>
-    </div>`;
+    </div>` + storeSubBar;
 
   // Route to the combined Total Revenue view (Bars + Patel + Events)
   if (invEntityTab === 'TOTAL') {
@@ -8261,7 +8267,7 @@ function pageInvoicing() {
       </div>
     </div>
     ${entityTabBar}
-    <div style="display:grid;grid-template-columns:${(invEntityTab==='SAGA'||invEntityTab==='BWKHAR')?'repeat(4,1fr)':'repeat(3,1fr)'};gap:12px;margin-bottom:20px;max-width:${(invEntityTab==='SAGA'||invEntityTab==='BWKHAR')?'100%':'700px'}">
+    <div style="display:grid;grid-template-columns:${(invEntityTab==='SAGA'||invEntityTab==='BWKHAR')?'repeat(4,1fr)':'repeat(3,1fr)'};gap:12px;margin-bottom:20px;max-width:${(invEntityTab==='SAGA'||invEntityTab==='BWKHAR'||invEntityTab==='STORES')?'100%':'700px'}">
       <div class="card" style="padding:16px;text-align:center">
         <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">MRP Total</div>
         <div style="font-size:20px;font-weight:700">₹${totalMrpFinal.toLocaleString('en-IN')}</div>
@@ -8625,7 +8631,7 @@ function renderInvPatel(entityTabBar, viewToggle, periodNav, wStart, wEnd, mStar
       </div>
     </div>
     ${entityTabBar}
-    <div style="display:grid;grid-template-columns:${invView==='month'?'repeat(4,1fr)':'repeat(2,1fr)'};gap:12px;margin-bottom:20px;max-width:${invView==='month'?'100%':'500px'}">
+    <div style="display:grid;grid-template-columns:${invView==='month'?'repeat(4,1fr)':'repeat(2,1fr)'};gap:12px;margin-bottom:20px;max-width:100%">
       <div class="card" style="padding:16px;text-align:center">
         <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">MRP Total</div>
         <div style="font-size:20px;font-weight:700">₹${totalMrp.toLocaleString('en-IN')}</div>
@@ -8730,7 +8736,7 @@ function renderInvEvents(entityTabBar, viewToggle, periodNav, wStart, wEnd, mSta
       </div>
     </div>
     ${entityTabBar}
-    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:20px;max-width:700px">
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:20px;max-width:100%">
       <div class="card" style="padding:16px;text-align:center">
         <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">MRP Total</div>
         <div style="font-size:20px;font-weight:700">₹${fmt2(totalMrp)}</div>
