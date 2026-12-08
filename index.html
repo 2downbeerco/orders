@@ -8233,6 +8233,25 @@ function pageInvoicing() {
   });
   const fmt2tot = n => n.toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
 
+  // BW Khar: revenue is the gross collected (sheet's Bill Amount) where entered, else the billable amount, per month
+  let bwGrossT = 0, bwRev = totalMrpFinal + totalSvcFinal, bwEntry = '';
+  if (invEntityTab === 'BWKHAR') {
+    const billBy = {};
+    tabOrders.forEach(o => { const mk = String(o.deliveryDate||'').slice(0,7); const bl = invOrderBill(o); billBy[mk] = (billBy[mk]||0) + bl.mrp + bl.svc; });
+    const mks = bwMonthKeys(fStart, selDate);
+    if (mks.length) {
+      bwRev = 0;
+      mks.forEach(k => { const g = bwGrossOf(k); bwGrossT += g; bwRev += g > 0 ? g : (billBy[k]||0); });
+    }
+    if (invView === 'month') {
+      const mk = mks[0], sv = patelMonthlyService['bw:'+mk] || {};
+      bwEntry = `<div class="card" style="margin-bottom:20px"><div class="section-title">Gross collected — BW Khar bill amount for the month (used for Total Revenue)</div>
+        <div><label class="lbl">${monthLabel}</label><div style="display:flex;gap:8px;align-items:center">
+          <input type="number" min="0" class="inp" style="width:160px" placeholder="0" value="${sv.g||''}" data-patel-g="bw:${mk}">
+          <button class="btn btn-primary btn-sm" onclick="savePatelHalf('bw:${mk}','g',this)">Save</button></div></div></div>`;
+    }
+  }
+
   return `
     <div style="display:flex;gap:8px;align-items:center;margin-bottom:16px;flex-wrap:wrap">
       ${periodNav}
@@ -8242,7 +8261,7 @@ function pageInvoicing() {
       </div>
     </div>
     ${entityTabBar}
-    <div style="display:grid;grid-template-columns:${invEntityTab==='SAGA'?'repeat(4,1fr)':'repeat(3,1fr)'};gap:12px;margin-bottom:20px;max-width:${invEntityTab==='SAGA'?'100%':'700px'}">
+    <div style="display:grid;grid-template-columns:${(invEntityTab==='SAGA'||invEntityTab==='BWKHAR')?'repeat(4,1fr)':'repeat(3,1fr)'};gap:12px;margin-bottom:20px;max-width:${(invEntityTab==='SAGA'||invEntityTab==='BWKHAR')?'100%':'700px'}">
       <div class="card" style="padding:16px;text-align:center">
         <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">MRP Total</div>
         <div style="font-size:20px;font-weight:700">₹${totalMrpFinal.toLocaleString('en-IN')}</div>
@@ -8253,14 +8272,20 @@ function pageInvoicing() {
       </div>
       <div class="card" style="padding:16px;text-align:center">
         <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">Total Revenue</div>
-        <div style="font-size:20px;font-weight:700">₹${fmt2tot(totalMrpFinal+totalSvcFinal)}</div>
+        <div style="font-size:20px;font-weight:700">₹${fmt2tot(bwRev)}</div>
       </div>
+      ${invEntityTab==='BWKHAR' ? `
+      <div class="card" style="padding:16px;text-align:center">
+        <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">Gross Collected</div>
+        <div style="font-size:20px;font-weight:700">₹${fmt2tot(bwGrossT)}</div>
+      </div>` : ''}
       ${invEntityTab==='SAGA' ? `
       <div class="card" style="padding:16px;text-align:center">
         <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">GST Total</div>
         <div style="font-size:20px;font-weight:700">₹${fmt2tot(totalGst)}</div>
       </div>` : ''}
     </div>
+    ${bwEntry}
     <div class="card" style="padding:0">
       <div class="tbl-wrap">
         <table class="tbl">
@@ -8384,6 +8409,17 @@ function renderInvTotal(entityTabBar, viewToggle, periodNav, wStart, wEnd, mStar
     pNote += ' · Revenue = gross collected (before Patel commission)' + (missing && usedGross ? ' — some months have no gross entered yet, billable used' : (missing ? ' — no gross entered, billable used' : ''));
   }
   streams.push({ label:'Patel Provision Stores', mrp:pMrp, svc:pSvc, gst:pGst, rev:pRev, note:pNote });
+
+  // BW Khar: revenue is the gross collected (sheet's Bill Amount), not its billable amount. Its billable
+  // amount is already inside the bar rows above, so this row only carries the difference for months that
+  // have a gross figure entered (nothing in Week view).
+  if (invView !== 'week') {
+    const bwBill = {};
+    barOrders.forEach(o => { const b = bars.find(x=>x.id===o.barId)||{}; if (!isBwKhar(b)) return; const mk = String(o.deliveryDate||'').slice(0,7); const bl = invOrderBill(o); bwBill[mk] = (bwBill[mk]||0) + bl.mrp + bl.svc; });
+    let adj = 0, gTot = 0;
+    bwMonthKeys(fStart, selDate).forEach(k => { const g = bwGrossOf(k); if (g > 0) { adj += g - (bwBill[k]||0); gTot += g; } });
+    if (gTot > 0) streams.push({ label:'BW Khar — gross collected adjustment', mrp:0, svc:0, gst:0, rev:adj, note:`Revenue is BW Khar's gross collected (₹${fmt2(gTot)}) instead of its billable amount in the bar rows above` });
+  }
 
   // 3) Events — MRP and Service typed per event order
   let eMrp = 0, eSvc = 0, eGst = 0;
@@ -8883,6 +8919,26 @@ function renderInvPerBar(weekLabel, weekOpts, isCurrentWeek, activeOrders, entit
     </div>
     ${barCards}`;
 }
+
+// Billable amounts (MRP + Service) for one order — same figures as the Invoicing tabs.
+function invOrderBill(o) {
+  const hist = HISTORICAL_INV_DATA[o.id];
+  const inv = invData[o.id]||{};
+  if (hist) return { mrp:(hist.mrpAmount||0)-(Number(inv.mrpDiscount)||0), svc:(hist.svcAmount||0)-(Number(inv.svcDiscount)||0) };
+  const rc = rateCard[o.barId]||{};
+  const L = (o.items||[]).reduce((s,i)=>s+(i.qty*i.size),0);
+  let g = 0;
+  (o.items||[]).forEach(item=>{ const r=(rc[item.beer]||{}); if(r.rate) g += (Number(r.rate)-MRP_PER_LITRE)*item.qty*item.size; });
+  return { mrp: Math.ceil(MRP_PER_LITRE*1.02*L)-(Number(inv.mrpDiscount)||0), svc: parseFloat((g-(Number(inv.svcDiscount)||0)).toFixed(2)) };
+}
+// BW Khar: gross collected (the sheet's Bill Amount) is kept per month, key "bw:YYYY-MM" -> {g} in patelMonthlyService.
+function bwMonthKeys(fStart, selDate) {
+  if (invView === 'fy') return Array.from({length:12},(_,m)=>{ const d=new Date(fStart.getFullYear(),3+m,1); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`; });
+  if (invView === 'month') return [`${selDate.getFullYear()}-${String(selDate.getMonth()+1).padStart(2,'0')}`];
+  return [];
+}
+function bwGrossOf(mk) { const v = patelMonthlyService['bw:'+mk]||{}; return Number(v.g)||0; }
+const isBwKhar = b => /^bw khar\b/i.test(((b&&b.barName)||'').trim());
 
 function saveInvRow(orderId) {
   const mrpInp = document.querySelector(`input[data-inv-mrpdisc="${orderId}"]`);
