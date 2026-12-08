@@ -4503,8 +4503,14 @@ function pageDashboard() {
   const evName = o => {
     const b = barById[o.barId] || {};
     if (b.isEvent) return ((o.eventName||'').trim());
-    const m = /^event\s+(.+)$/i.exec((b.barName||'').trim());
-    return m ? m[1].trim() : null;
+    const nm = (b.barName||'').trim();
+    const m = /^event\s+(.+)$/i.exec(nm);
+    if (m) return m[1].trim();
+    // Outlets that were really events: grouped under one event name per brand
+    if (/^doolally\b/i.test(nm)) return 'Doolally';
+    if (/^effingut\b/i.test(nm)) return 'Effingut';
+    if (/^(big little|dive|loco otro)$/i.test(nm)) return nm;
+    return null;
   };
   const makeOrderList = (orderList, emptyMsg, cumulative) => {
     if (!orderList.length) return `<div class="empty">${emptyMsg}</div>`;
