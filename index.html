@@ -7931,6 +7931,7 @@ function saveRateCardBar(barId) {
 // gross amount to discount from — the invoicer types the final figures directly.
 let invData = {};
 let invWeekOffset = 0;
+let invEventsOpen = {};    // Events tab: which clubbed events (Doolally, Effingut) are expanded
 let invBarsOpen = false;   // Total Revenue: Bars line expanded?
 let invStoresOpen = false; // Total Revenue: Stores line expanded?
 let invStoreSel = 'PATEL'; // last-used store under the Stores tab
@@ -8729,7 +8730,7 @@ function renderInvEvents(entityTabBar, viewToggle, periodNav, wStart, wEnd, mSta
     return null; // not yet filled/assigned — nothing measured yet
   };
 
-  const rows = periodOrders.map(o => {
+  const orderRow = (o, kid) => {
     const b = bars.find(x=>x.id===o.barId);
     const eb = invEventBill(o);
     const mrpManual = eb.mrp;
@@ -8737,7 +8738,7 @@ function renderInvEvents(entityTabBar, viewToggle, periodNav, wStart, wEnd, mSta
     const itemSummary = (o.items||[]).map(i=>`${i.qty}×${i.size}L ${i.beer}`).join(', ');
     const litres = eventLitres(o);
     return `<tr>
-      <td>
+      <td${kid?' style="padding-left:34px"':''}>
         <div style="font-weight:600">${invEventName(o)}${(b && !b.isEvent && b.barName.trim() !== invEventName(o)) ? ` <span style="font-weight:400;font-size:11px;color:var(--muted)">· ${b.barName}</span>` : ''}</div>
         <div style="font-size:11px;color:var(--muted);margin-top:2px">${fmtDate(o.deliveryDate)} · ${itemSummary}</div>
       </td>
@@ -8754,7 +8755,30 @@ function renderInvEvents(entityTabBar, viewToggle, periodNav, wStart, wEnd, mSta
         <button class="btn btn-primary btn-sm" onclick="saveInvEventRow('${o.id}')">Save</button>
       </td>
     </tr>`;
-  }).join('');
+  };
+
+  // Doolally and Effingut outlets are one event each: a single clickable line with the outlets' amounts added up
+  const clubbed = new Set(['Doolally','Effingut']);
+  const rowsOut = [], done = new Set();
+  periodOrders.forEach(o => {
+    const n = invEventName(o);
+    if (!clubbed.has(n)) { rowsOut.push(orderRow(o, false)); return; }
+    if (done.has(n)) return;
+    done.add(n);
+    const grp = periodOrders.filter(x => invEventName(x) === n);
+    let m = 0, sv = 0, L = 0;
+    grp.forEach(x => { const eb = invEventBill(x); m += eb.mrp; sv += eb.svc; L += (eventLitres(x)||0); });
+    const open = !!invEventsOpen[n];
+    const dates = grp.map(x=>x.deliveryDate).sort();
+    rowsOut.push(`<tr style="cursor:pointer" onclick="invEventsOpen['${n}']=!invEventsOpen['${n}'];_renderPage()">
+      <td><div style="font-weight:600"><span style="display:inline-block;width:16px;color:var(--muted)">${open?'▼':'▶'}</span>${n}</div>
+        <div style="font-size:11px;color:var(--muted);margin-top:2px;padding-left:16px">${grp.length} outlets · ${fmtDate(dates[0])}${dates[0]!==dates[dates.length-1]?' – '+fmtDate(dates[dates.length-1]):''}</div></td>
+      <td style="text-align:right;font-family:monospace;font-size:13px;font-weight:700">${L.toLocaleString('en-IN',{maximumFractionDigits:1})}L</td>
+      <td style="text-align:right;font-family:monospace;font-size:13px;font-weight:700">₹${fmt2(m)}</td>
+      <td style="text-align:right;font-family:monospace;font-size:13px;font-weight:700">₹${fmt2(sv)}</td>
+      <td></td></tr>` + (open ? grp.map(x=>orderRow(x, true)).join('') : ''));
+  });
+  const rows = rowsOut.join('');
 
   let totalMrp = 0, totalSvc = 0;
   periodOrders.forEach(o => {
