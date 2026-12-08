@@ -8900,6 +8900,8 @@ function renderInvPerBar(weekLabel, weekOpts, isCurrentWeek, activeOrders, entit
               <div style="font-family:monospace;font-size:13px;font-weight:600">₹${barMRP.toLocaleString('en-IN')}</div></div>
             <div><div style="font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:1px">Service</div>
               <div style="font-family:monospace;font-size:13px;font-weight:600">${barSvc>0?'₹'+barSvc.toLocaleString('en-IN'):'—'}</div></div>
+            <div><div style="font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:1px">Total</div>
+              <div style="font-family:monospace;font-size:13px;font-weight:700">₹${(barMRP+barSvc).toLocaleString('en-IN')}</div></div>
           </div>
           <div style="font-size:16px;color:var(--muted)">${isOpen?'▲':'▼'}</div>
         </div>
