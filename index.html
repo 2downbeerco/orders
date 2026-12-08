@@ -7930,6 +7930,7 @@ function saveRateCardBar(barId) {
 // gross amount to discount from — the invoicer types the final figures directly.
 let invData = {};
 let invWeekOffset = 0;
+let invStoresOpen = false; // Total Revenue: Stores line expanded?
 let invStoreSel = 'PATEL'; // last-used store under the Stores tab
 let invEntityTab = 'SAGA'; // 'SAGA', 'TWODOWN', 'PERBAR', 'PATEL', 'BWKHAR', 'STORES', 'EVENTS' or 'TOTAL'
 let invPerBarExpanded = null;
@@ -8345,6 +8346,7 @@ function renderInvTotal(entityTabBar, viewToggle, periodNav, wStart, wEnd, mStar
   // 1) Bars — SAGA and Two Down (Patel and Events are already excluded from barOrders)
   const barStream = { saga:{label:'Bars — SAGA GYPSY', mrp:0, svc:0, gst:0}, td:{label:'Bars — TWO DOWN', mrp:0, svc:0, gst:0} };
   const bwStream = { label:'BW Khar', mrp:0, svc:0, gst:0 };   // store: revenue is its gross collected (sheet's Bill Amount)
+  const otherStoreStream = { label:'Other Stores', mrp:0, svc:0, gst:0, note:'Downpour, Seasons Wine' };
   const bwBill = {};                                           // billable (MRP + service) by month, for months with no gross entered
   barOrders.forEach(o => {
     const b = bars.find(x=>x.id===o.barId)||{};
@@ -8363,11 +8365,13 @@ function renderInvTotal(entityTabBar, viewToggle, periodNav, wStart, wEnd, mStar
     }
     totLitres += ordLitres(o);
     const isBw = isBwKhar(b);
-    const t = isBw ? bwStream : (entity === SAGA ? barStream.saga : barStream.td);
+    const isOtherStore = /^(downpour|seasons wine)\b/i.test((b.barName||'').trim());
+    const t = isBw ? bwStream : isOtherStore ? otherStoreStream : (entity === SAGA ? barStream.saga : barStream.td);
     t.mrp += mrp; t.svc += svc; t.gst += gstIn(svc, entity);
     if (isBw) { const mk = String(o.deliveryDate||'').slice(0,7); bwBill[mk] = (bwBill[mk]||0) + mrp + svc; }
   });
   streams.push(barStream.saga, barStream.td);
+  const otherStoreIdx = streams.length;   // Other Stores row is added after Patel and BW Khar
 
   // 2) Patel Provision Stores — MRP auto; Service is typed per half-month (month view only)
   const patelBar = bars.find(b => (b.barName||'').toLowerCase().includes('patel provision')) || {id:-1};
@@ -8441,6 +8445,8 @@ function renderInvTotal(entityTabBar, viewToggle, periodNav, wStart, wEnd, mStar
     }
   }
 
+  if (otherStoreStream.mrp + otherStoreStream.svc > 0) streams.push(otherStoreStream);
+
   // 3) Events — MRP and Service typed per event order
   let eMrp = 0, eSvc = 0, eGst = 0;
   [...orders, ...HISTORICAL_ORDERS].filter(o => invEventName(o) !== null && inPeriod(o)).forEach(o => {
@@ -8453,6 +8459,17 @@ function renderInvTotal(entityTabBar, viewToggle, periodNav, wStart, wEnd, mStar
   streams.push({ label:'Events', mrp:eMrp, svc:eSvc, gst:eGst, note:'' });
 
   const revOf = x => x.rev !== undefined ? x.rev : x.mrp + x.svc;
+  // Patel, BW Khar and Other Stores are shown as one clickable "Stores" line that expands into the three
+  {
+    const labels = ['Patel Provision Stores','BW Khar','Other Stores'];
+    const kids = streams.filter(x => labels.includes(x.label));
+    if (kids.length) {
+      const at = streams.indexOf(kids[0]);
+      const rest = streams.filter(x => !labels.includes(x.label));
+      rest.splice(at, 0, { label:'Stores', mrp:kids.reduce((t,x)=>t+x.mrp,0), svc:kids.reduce((t,x)=>t+x.svc,0), gst:kids.reduce((t,x)=>t+x.gst,0), rev:kids.reduce((t,x)=>t+revOf(x),0), children:kids });
+      streams.length = 0; streams.push(...rest);
+    }
+  }
   const tMrp = streams.reduce((s,x)=>s+x.mrp,0), tSvc = streams.reduce((s,x)=>s+x.svc,0), tGst = streams.reduce((s,x)=>s+x.gst,0), tRev = streams.reduce((s,x)=>s+revOf(x),0);
   const box = (label, val) => `<div class="card" style="padding:16px;text-align:center">
       <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">${label}</div>
@@ -8481,12 +8498,15 @@ function renderInvTotal(entityTabBar, viewToggle, periodNav, wStart, wEnd, mStar
       <div class="tbl-wrap">
         <table class="tbl">
           <thead><tr><th>Stream</th><th style="text-align:right">MRP Bill</th><th style="text-align:right">Service Bill</th><th style="text-align:right">Revenue</th><th style="text-align:right">GST</th></tr></thead>
-          <tbody>${streams.map(x=>`<tr>
-            <td><div style="font-weight:600">${x.label}</div>${x.note?`<div style="font-size:11px;color:var(--muted)">${x.note}</div>`:''}</td>
-            <td style="font-family:monospace;text-align:right">₹${fmt2(x.mrp)}</td>
-            <td style="font-family:monospace;text-align:right">₹${fmt2(x.svc)}</td>
-            <td style="font-family:monospace;text-align:right;font-weight:700">₹${fmt2(revOf(x))}</td>
-            <td style="font-family:monospace;text-align:right;color:var(--muted)">₹${fmt2(x.gst)}</td></tr>`).join('')}</tbody>
+          <tbody>${streams.map(x=>{
+            const row = (y, kid) => `<tr${y.children?` onclick="invStoresOpen=!invStoresOpen;_renderPage()" style="cursor:pointer"`:''}>
+            <td${kid?' style="padding-left:34px"':''}><div style="font-weight:${kid?500:600};${kid?'font-size:13px':''}">${y.children?`<span style="display:inline-block;width:16px;color:var(--muted)">${invStoresOpen?'▼':'▶'}</span>`:''}${y.label}</div>${y.note?`<div style="font-size:11px;color:var(--muted)${y.children?'':''}">${y.note}</div>`:''}</td>
+            <td style="font-family:monospace;text-align:right">₹${fmt2(y.mrp)}</td>
+            <td style="font-family:monospace;text-align:right">₹${fmt2(y.svc)}</td>
+            <td style="font-family:monospace;text-align:right;font-weight:700">₹${fmt2(revOf(y))}</td>
+            <td style="font-family:monospace;text-align:right;color:var(--muted)">₹${fmt2(y.gst)}</td></tr>`;
+            return row(x,false) + ((x.children && invStoresOpen) ? x.children.map(k=>row(k,true)).join('') : '');
+          }).join('')}</tbody>
           <tfoot><tr style="font-weight:700"><td>Total</td>
             <td style="font-family:monospace;text-align:right">₹${fmt2(tMrp)}</td>
             <td style="font-family:monospace;text-align:right">₹${fmt2(tSvc)}</td>
