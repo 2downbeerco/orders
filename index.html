@@ -8060,7 +8060,7 @@ function pageInvoicing() {
     if (!inPeriod) return false;
     const b = bars.find(x=>x.id===o.barId)||{barName:''};
     if (b.barName.toLowerCase().includes('patel provision')) return false;
-    if (b.isEvent) return false;
+    if (invEventName(o) !== null) return false;
     return true;
   }).sort((a,b)=>{
     const ta = a.createdAt||a.deliveryDate||'';
@@ -8423,10 +8423,10 @@ function renderInvTotal(entityTabBar, viewToggle, periodNav, wStart, wEnd, mStar
 
   // 3) Events — MRP and Service typed per event order
   let eMrp = 0, eSvc = 0, eGst = 0;
-  [...orders, ...HISTORICAL_ORDERS].filter(o => { const b = bars.find(x=>x.id===o.barId); return b && b.isEvent && inPeriod(o); }).forEach(o => {
+  [...orders, ...HISTORICAL_ORDERS].filter(o => invEventName(o) !== null && inPeriod(o)).forEach(o => {
     const b = bars.find(x=>x.id===o.barId)||{};
-    const inv = invData[o.id]||{};
-    const m = Number(inv.mrpManual)||0, sv = Number(inv.svcManual)||0;
+    const eb = invEventBill(o);
+    const m = eb.mrp, sv = eb.svc;
     totLitres += ordLitres(o);
     eMrp += m; eSvc += sv; eGst += gstIn(sv, orderInvoiceEntity(o, b));
   });
@@ -8654,10 +8654,7 @@ function renderInvPatel(entityTabBar, viewToggle, periodNav, wStart, wEnd, mStar
 // Both MRP and Service amounts are entered manually per event order — each
 // event tends to have its own one-off pricing, so no formula/rate card applies.
 function renderInvEvents(entityTabBar, viewToggle, periodNav, wStart, wEnd, mStart, mEnd, weekLabel, monthLabel) {
-  const allEventOrders = [...orders, ...HISTORICAL_ORDERS].filter(o => {
-    const b = bars.find(x=>x.id===o.barId);
-    return b && b.isEvent;
-  });
+  const allEventOrders = [...orders, ...HISTORICAL_ORDERS].filter(o => invEventName(o) !== null);
   const fmt2 = n => n.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2});
 
   const periodOrders = (invView === 'week'
@@ -8681,14 +8678,14 @@ function renderInvEvents(entityTabBar, viewToggle, periodNav, wStart, wEnd, mSta
 
   const rows = periodOrders.map(o => {
     const b = bars.find(x=>x.id===o.barId);
-    const inv = invData[o.id] || {};
-    const mrpManual = Number(inv.mrpManual)||0;
-    const svcManual = Number(inv.svcManual)||0;
+    const eb = invEventBill(o);
+    const mrpManual = eb.mrp;
+    const svcManual = eb.svc;
     const itemSummary = (o.items||[]).map(i=>`${i.qty}×${i.size}L ${i.beer}`).join(', ');
     const litres = eventLitres(o);
     return `<tr>
       <td>
-        <div style="font-weight:600">${o.eventName||'Unnamed Event'}</div>
+        <div style="font-weight:600">${invEventName(o)}${(b && !b.isEvent && b.barName.trim() !== invEventName(o)) ? ` <span style="font-weight:400;font-size:11px;color:var(--muted)">· ${b.barName}</span>` : ''}</div>
         <div style="font-size:11px;color:var(--muted);margin-top:2px">${fmtDate(o.deliveryDate)} · ${itemSummary}</div>
       </td>
       <td style="text-align:right;font-family:monospace;font-size:13px;font-weight:700">${litres!=null?litres.toLocaleString('en-IN',{maximumFractionDigits:1})+'L':'<span style="font-weight:400;color:var(--muted);font-family:inherit">—</span>'}</td>
@@ -8708,9 +8705,9 @@ function renderInvEvents(entityTabBar, viewToggle, periodNav, wStart, wEnd, mSta
 
   let totalMrp = 0, totalSvc = 0;
   periodOrders.forEach(o => {
-    const inv = invData[o.id]||{};
-    totalMrp += Number(inv.mrpManual)||0;
-    totalSvc += Number(inv.svcManual)||0;
+    const eb = invEventBill(o);
+    totalMrp += eb.mrp;
+    totalSvc += eb.svc;
   });
 
   const periodLabel = invView === 'week' ? weekLabel : monthLabel;
@@ -8720,7 +8717,7 @@ function renderInvEvents(entityTabBar, viewToggle, periodNav, wStart, wEnd, mSta
       ${periodNav}
       <div style="margin-left:auto;display:flex;align-items:center;gap:12px">
         ${viewToggle}
-        <span style="font-size:12px;color:var(--muted)">MRP & Service entered manually per event</span>
+        <span style="font-size:12px;color:var(--muted)">MRP & Service per event — typed amounts override the order's normal billing</span>
       </div>
     </div>
     ${entityTabBar}
@@ -8930,6 +8927,26 @@ function invOrderBill(o) {
   let g = 0;
   (o.items||[]).forEach(item=>{ const r=(rc[item.beer]||{}); if(r.rate) g += (Number(r.rate)-MRP_PER_LITRE)*item.qty*item.size; });
   return { mrp: Math.ceil(MRP_PER_LITRE*1.02*L)-(Number(inv.mrpDiscount)||0), svc: parseFloat((g-(Number(inv.svcDiscount)||0)).toFixed(2)) };
+}
+// Events in Invoicing: the Events bar (isEvent) plus outlets that were really events — "Event …" bars, every
+// Doolally / Effingut outlet, Big Little, Dive, Loco Otro. Returns the event's name, or null for a normal bar.
+function invEventName(o) {
+  const b = bars.find(x=>x.id===o.barId) || {};
+  if (b.isEvent) return (o.eventName||'').trim() || 'Unnamed Event';
+  const nm = (b.barName||'').trim();
+  const m = /^event\s+(.+)$/i.exec(nm);
+  if (m) return m[1].trim();
+  if (/^doolally\b/i.test(nm)) return 'Doolally';
+  if (/^effingut\b/i.test(nm)) return 'Effingut';
+  if (/^(big little|dive|loco otro)$/i.test(nm)) return nm;
+  return null;
+}
+// Event amounts: typed MRP / Service if any were saved for the order, otherwise the order's normal billable
+// amount (historical figures or rate card, less discounts).
+function invEventBill(o) {
+  const inv = invData[o.id]||{};
+  if (inv.mrpManual !== undefined || inv.svcManual !== undefined) return { mrp:Number(inv.mrpManual)||0, svc:Number(inv.svcManual)||0 };
+  return invOrderBill(o);
 }
 // BW Khar: gross collected (the sheet's Bill Amount) is kept per month, key "bw:YYYY-MM" -> {g} in patelMonthlyService.
 function bwMonthKeys(fStart, selDate) {
