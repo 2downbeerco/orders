@@ -8757,8 +8757,8 @@ function renderInvEvents(entityTabBar, viewToggle, periodNav, wStart, wEnd, mSta
     </tr>`;
   };
 
-  // Doolally and Effingut outlets are one event each: a single clickable line with the outlets' amounts added up
-  const clubbed = new Set(['Doolally','Effingut']);
+  // Doolally, Effingut and The Club are one event each: a single clickable line with their orders' amounts added up
+  const clubbed = new Set(['Doolally','Effingut','The Club']);
   const rowsOut = [], done = new Set();
   periodOrders.forEach(o => {
     const n = invEventName(o);
@@ -8772,7 +8772,7 @@ function renderInvEvents(entityTabBar, viewToggle, periodNav, wStart, wEnd, mSta
     const dates = grp.map(x=>x.deliveryDate).sort();
     rowsOut.push(`<tr style="cursor:pointer" onclick="invEventsOpen['${n}']=!invEventsOpen['${n}'];_renderPage()">
       <td><div style="font-weight:600"><span style="display:inline-block;width:16px;color:var(--muted)">${open?'▼':'▶'}</span>${n}</div>
-        <div style="font-size:11px;color:var(--muted);margin-top:2px;padding-left:16px">${grp.length} outlets · ${fmtDate(dates[0])}${dates[0]!==dates[dates.length-1]?' – '+fmtDate(dates[dates.length-1]):''}</div></td>
+        <div style="font-size:11px;color:var(--muted);margin-top:2px;padding-left:16px">${grp.length} ${n==='The Club'?'orders':'outlets'} · ${fmtDate(dates[0])}${dates[0]!==dates[dates.length-1]?' – '+fmtDate(dates[dates.length-1]):''}</div></td>
       <td style="text-align:right;font-family:monospace;font-size:13px;font-weight:700">${L.toLocaleString('en-IN',{maximumFractionDigits:1})}L</td>
       <td style="text-align:right;font-family:monospace;font-size:13px;font-weight:700">₹${fmt2(m)}</td>
       <td style="text-align:right;font-family:monospace;font-size:13px;font-weight:700">₹${fmt2(sv)}</td>
