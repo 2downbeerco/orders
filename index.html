@@ -8099,6 +8099,11 @@ function pageInvoicing() {
   if (invEntityTab === 'TOTAL') {
     return renderInvTotal(entityTabBar, viewToggle, periodNav, wStart, wEnd, mStart, mEnd, selDate, filteredOrders, weekLabel, monthLabel, fStart, fEnd, fyLabel);
   }
+  // Other Stores (Downpour, Seasons Wine): same card-per-store layout as Per Bar
+  if (invEntityTab === 'STORES') {
+    const storeOrders = filteredOrders.filter(o => { const b = bars.find(x=>x.id===o.barId)||{}; return /^(downpour|seasons wine)\b/i.test((b.barName||'').trim()); });
+    return renderInvPerBar(weekLabel, weekOpts, isCurrentWeek, storeOrders, entityTabBar, viewToggle, periodNav, monthLabel, isCurrentMonth);
+  }
   // Route to Per-Bar view
   if (invEntityTab === 'PERBAR') {
     return renderInvPerBar(weekLabel, weekOpts, isCurrentWeek, filteredOrders, entityTabBar, viewToggle, periodNav, monthLabel, isCurrentMonth);
@@ -8267,7 +8272,7 @@ function pageInvoicing() {
       </div>
     </div>
     ${entityTabBar}
-    <div style="display:grid;grid-template-columns:${(invEntityTab==='SAGA'||invEntityTab==='BWKHAR')?'repeat(4,1fr)':'repeat(3,1fr)'};gap:12px;margin-bottom:20px;max-width:${(invEntityTab==='SAGA'||invEntityTab==='BWKHAR'||invEntityTab==='STORES')?'100%':'700px'}">
+    <div style="display:grid;grid-template-columns:${(invEntityTab==='SAGA'||invEntityTab==='BWKHAR')?'repeat(4,1fr)':'repeat(3,1fr)'};gap:12px;margin-bottom:20px;max-width:100%">
       <div class="card" style="padding:16px;text-align:center">
         <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">MRP Total</div>
         <div style="font-size:20px;font-weight:700">₹${totalMrpFinal.toLocaleString('en-IN')}</div>
@@ -8921,7 +8926,7 @@ function renderInvPerBar(weekLabel, weekOpts, isCurrentWeek, activeOrders, entit
       <div style="margin-left:auto">${viewToggle}</div>
     </div>
     ${entityTabBar}
-    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:20px;max-width:700px">
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:20px;max-width:100%">
       <div class="card" style="padding:14px;text-align:center">
         <div style="font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:4px">Total MRP</div>
         <div style="font-size:18px;font-weight:700">₹${grandMRP.toLocaleString('en-IN')}</div>
