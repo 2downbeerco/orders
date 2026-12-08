@@ -8257,10 +8257,11 @@ function pageInvoicing() {
     if (mks.length) {
       bwRev = 0;
       mks.forEach(k => { const g = bwGrossOf(k); bwGrossT += g; bwRev += g > 0 ? g : (billBy[k]||0); });
+      if (bwGrossT > 0) { totalMrpFinal = bwRev; totalSvcFinal = 0; }   // BW Khar: revenue is the MRP bill, service 0
     }
     if (invView === 'month') {
       const mk = mks[0], sv = patelMonthlyService['bw:'+mk] || {};
-      bwEntry = `<div class="card" style="margin-bottom:20px"><div class="section-title">Revenue — BW Khar Bill Amount minus VAT, for the month (used for Total Revenue)</div>
+      bwEntry = `<div class="card" style="margin-bottom:20px"><div class="section-title">BW Khar MRP Bill amount for the month (used for MRP and Total Revenue; service is 0)</div>
         <div><label class="lbl">${monthLabel}</label><div style="display:flex;gap:8px;align-items:center">
           <input type="number" min="0" class="inp" style="width:160px" placeholder="0" value="${sv.g||''}" data-patel-g="bw:${mk}">
           <button class="btn btn-primary btn-sm" onclick="savePatelHalf('bw:${mk}','g',this)">Save</button></div></div></div>`;
@@ -8276,7 +8277,7 @@ function pageInvoicing() {
       </div>
     </div>
     ${entityTabBar}
-    <div style="display:grid;grid-template-columns:${(invEntityTab==='SAGA'||invEntityTab==='BWKHAR')?'repeat(4,1fr)':'repeat(3,1fr)'};gap:12px;margin-bottom:20px;max-width:100%">
+    <div style="display:grid;grid-template-columns:${invEntityTab==='SAGA'?'repeat(4,1fr)':'repeat(3,1fr)'};gap:12px;margin-bottom:20px;max-width:100%">
       <div class="card" style="padding:16px;text-align:center">
         <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">MRP Total</div>
         <div style="font-size:20px;font-weight:700">₹${totalMrpFinal.toLocaleString('en-IN')}</div>
@@ -8289,11 +8290,7 @@ function pageInvoicing() {
         <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">Total Revenue</div>
         <div style="font-size:20px;font-weight:700">₹${fmt2tot(bwRev)}</div>
       </div>
-      ${invEntityTab==='BWKHAR' ? `
-      <div class="card" style="padding:16px;text-align:center">
-        <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">Revenue (Bill − VAT)</div>
-        <div style="font-size:20px;font-weight:700">₹${fmt2tot(bwGrossT)}</div>
-      </div>` : ''}
+      
       ${invEntityTab==='SAGA' ? `
       <div class="card" style="padding:16px;text-align:center">
         <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">GST Total</div>
@@ -8443,7 +8440,8 @@ function renderInvTotal(entityTabBar, viewToggle, periodNav, wStart, wEnd, mStar
     }
     if (rev > 0 || bwStream.mrp + bwStream.svc > 0) {
       bwStream.rev = rev;
-      bwStream.note = gTot > 0 ? 'Revenue = Bill Amount minus VAT (BW Khar sheet)' : 'No gross entered — billable amount used';
+      if (gTot > 0) { bwStream.mrp = rev; bwStream.svc = 0; bwStream.gst = 0; }   // revenue = MRP bill, service 0
+      bwStream.note = gTot > 0 ? 'Revenue = MRP bill amount (service 0)' : 'No MRP bill entered — computed billable amount used';
       streams.push(bwStream);
     }
   }
