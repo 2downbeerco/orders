@@ -8110,7 +8110,9 @@ function pageInvoicing() {
   }
   // Route to Per-Bar view
   if (invEntityTab === 'PERBAR') {
-    return renderInvPerBar(weekLabel, weekOpts, isCurrentWeek, filteredOrders, entityTabBar, viewToggle, periodNav, monthLabel, isCurrentMonth);
+    // Stores (BW Khar, Downpour, Seasons Wine) have their own Stores tab, so they are not listed per bar
+    const barOnlyOrders = filteredOrders.filter(o => { const b = bars.find(x=>x.id===o.barId)||{}; return !/^(bw khar|downpour|seasons wine)\b/i.test((b.barName||'').trim()); });
+    return renderInvPerBar(weekLabel, weekOpts, isCurrentWeek, barOnlyOrders, entityTabBar, viewToggle, periodNav, monthLabel, isCurrentMonth);
   }
   // Route to Patel Provision Stores view
   if (invEntityTab === 'PATEL') {
