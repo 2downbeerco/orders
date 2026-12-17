@@ -5679,7 +5679,1176 @@ async function saveInvData() {
 // Seeded with actual Service Bill invoice amounts from Patel's own tracking
 // sheet (April '26 – August '26); local/remote saved values still take
 // precedence over these once merged in loadData (see PATEL_MONTHLY_SEED merge).
-const PATEL_MONTHLY_SEED = {};   // service amounts load from the database for admins only
+const PATEL_MONTHLY_SEED = {};   // saved in the database
+let patelMonthlyService = {...PATEL_MONTHLY_SEED};
+
+async function savePatelMonthlyService() {
+  localStorage.setItem('2down_patel_monthly', JSON.stringify(patelMonthlyService));
+  try { await sbUpsert('kegs', '__patel_monthly__', { patelMonthly: patelMonthlyService }); } catch(_) {}
+}
+
+function savePatelHalf(monthKey, half, btn) {
+  const inp = document.querySelector(`input[data-patel-${half}="${monthKey}"]`);
+  if (!inp) return;
+  if (!patelMonthlyService[monthKey]) patelMonthlyService[monthKey] = {};
+  patelMonthlyService[monthKey][half] = Number(inp.value)||0;
+  // Keep whatever is typed in the other half's box too, so re-rendering below
+  // (needed to refresh the Service totals and Grand Total) doesn't lose it.
+  const otherHalf = {h1:'h2',h2:'h1',g1:'g2',g2:'g1',ls:'lf',lf:'ls'}[half];
+  const otherInp = document.querySelector(`input[data-patel-${otherHalf}="${monthKey}"]`);
+  const otherTyped = otherInp ? otherInp.value : null;
+  const otherSaved = patelMonthlyService[monthKey][otherHalf];
+  savePatelMonthlyService();
+  _renderPage();
+  if (otherTyped !== null && Number(otherTyped||0) !== Number(otherSaved||0)) {
+    const el = document.querySelector(`input[data-patel-${otherHalf}="${monthKey}"]`);
+    if (el) el.value = otherTyped;
+  }
+  const saveBtn = document.querySelector(`input[data-patel-${half}="${monthKey}"]`)?.parentElement?.querySelector('button');
+  if (saveBtn) { const orig=saveBtn.textContent; saveBtn.textContent='Saved ✓'; setTimeout(()=>{saveBtn.textContent=orig;},1200); }
+}
+
+function pageInvoicing() {
+  const now = new Date();
+
+  // Shared view toggle
+  const viewToggle = `<div style="display:flex;gap:2px;background:var(--hover);border-radius:8px;padding:3px">
+    <button class="btn btn-sm ${invView==='week'?'btn-primary':'btn-ghost'}" onclick="invView='week';_renderPage()" style="border:none;padding:5px 14px;font-size:12px">Week</button>
+    <button class="btn btn-sm ${invView==='month'?'btn-primary':'btn-ghost'}" onclick="invView='month';_renderPage()" style="border:none;padding:5px 14px;font-size:12px">Month</button>
+    <button class="btn btn-sm ${invView==='fy'?'btn-primary':'btn-ghost'}" onclick="invView='fy';_renderPage()" style="border:none;padding:5px 14px;font-size:12px">FY</button>
+  </div>`;
+
+  // Week setup
+  const wStart = new Date(now); wStart.setHours(0,0,0,0);
+  wStart.setDate(now.getDate() - ((now.getDay()+6)%7) + (invWeekOffset*7));
+  const wEnd = new Date(wStart); wEnd.setDate(wStart.getDate()+7);
+  const wEndDisplay = new Date(wEnd); wEndDisplay.setDate(wEnd.getDate()-1);
+  const isCurrentWeek = invWeekOffset === 0;
+  const weekLabel = `${wStart.toLocaleDateString('en-IN',{day:'2-digit',month:'short'})} – ${wEndDisplay.toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'})}`;
+
+  // Month setup
+  const selDate = new Date(now.getFullYear(), now.getMonth() + invMonthOffset, 1);
+  const mStart = new Date(selDate.getFullYear(), selDate.getMonth(), 1);
+  const mEnd = new Date(selDate.getFullYear(), selDate.getMonth()+1, 1);
+  const isCurrentMonth = invMonthOffset === 0;
+  const monthLabel = selDate.toLocaleString('en-IN',{month:'long',year:'numeric'});
+
+  // Financial Year setup (1 April – 31 March)
+  const fyStartYear = (now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1) + invFyOffset;
+  const fStart = new Date(fyStartYear, 3, 1);
+  const fEnd = new Date(fyStartYear + 1, 3, 1);
+  const fyLabel = `FY ${fyStartYear}-${String((fyStartYear + 1) % 100).padStart(2,'0')}`;
+  const isCurrentFy = invFyOffset === 0;
+
+  // Week options from earliest order
+  const allWeekStarts = [];
+  if (orders.length > 0) {
+    const dates = orders.map(o=>new Date(o.deliveryDate)).filter(d=>!isNaN(d));
+    const earliest = new Date(Math.min(...dates));
+    const earliestMon = new Date(earliest);
+    earliestMon.setDate(earliest.getDate()-((earliest.getDay()+6)%7)); earliestMon.setHours(0,0,0,0);
+    const curMon = new Date(now); curMon.setDate(now.getDate()-((now.getDay()+6)%7)); curMon.setHours(0,0,0,0);
+    let d = new Date(curMon);
+    while (d >= earliestMon) { allWeekStarts.push(new Date(d)); d.setDate(d.getDate()-7); }
+  }
+  const weekOpts = allWeekStarts.map(ws => {
+    const we = new Date(ws); we.setDate(ws.getDate()+6);
+    const curMon = new Date(now); curMon.setDate(now.getDate()-((now.getDay()+6)%7)); curMon.setHours(0,0,0,0);
+    const offset = Math.round((ws-curMon)/(7*24*60*60*1000));
+    const lbl = `${ws.toLocaleDateString('en-IN',{day:'2-digit',month:'short'})} – ${we.toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'})}`;
+    return `<option value="${offset}" ${offset===invWeekOffset?'selected':''}>${lbl}</option>`;
+  }).join('');
+
+  // Period navigator
+  const periodNavBase = invView === 'week'
+    ? `<button class="btn btn-ghost" onclick="invWeekOffset--;_renderPage()" style="padding:6px 12px;font-size:16px">&#8249;</button>
+       <select class="inp" style="width:210px;font-weight:600;font-size:13px" onchange="invWeekOffset=parseInt(this.value);_renderPage()">
+         ${weekOpts||`<option value="0">${weekLabel}</option>`}
+       </select>
+       <button class="btn btn-ghost" onclick="invWeekOffset++;_renderPage()" style="padding:6px 12px;font-size:16px;${isCurrentWeek?'opacity:0.3;cursor:default':''}">&#8250;</button>
+       ${!isCurrentWeek?`<button class="btn btn-ghost btn-sm" onclick="invWeekOffset=0;_renderPage()">This Week</button>`:''}`
+    : `<button class="btn btn-ghost" onclick="invMonthOffset--;_renderPage()" style="padding:6px 12px;font-size:16px">&#8249;</button>
+       <div style="font-weight:600;font-size:14px;min-width:150px;text-align:center">${monthLabel}</div>
+       <button class="btn btn-ghost" onclick="invMonthOffset++;_renderPage()" style="padding:6px 12px;font-size:16px;${isCurrentMonth?'opacity:0.3;cursor:default':''}">&#8250;</button>
+       ${!isCurrentMonth?`<button class="btn btn-ghost btn-sm" onclick="invMonthOffset=0;_renderPage()">This Month</button>`:''}`;
+  const periodNav = invView === 'fy'
+    ? `<button class="btn btn-ghost" onclick="invFyOffset--;_renderPage()" style="padding:6px 12px;font-size:16px">&#8249;</button>
+       <div style="font-weight:600;font-size:14px;min-width:210px;text-align:center">${fyLabel} <span style="font-weight:400;color:var(--muted);font-size:12px">(Apr ${fyStartYear} – Mar ${fyStartYear+1})</span></div>
+       <button class="btn btn-ghost" onclick="invFyOffset++;_renderPage()" style="padding:6px 12px;font-size:16px;${isCurrentFy?'opacity:0.3;cursor:default':''}">&#8250;</button>
+       ${!isCurrentFy?`<button class="btn btn-ghost btn-sm" onclick="invFyOffset=0;_renderPage()">This FY</button>`:''}`
+    : periodNavBase;
+
+  // Filter orders by period, exclude Patel & Events (each has its own dedicated tab below)
+  const allInvOrders = [...orders, ...HISTORICAL_ORDERS];
+  const filteredOrders = allInvOrders.filter(o=>{
+    const d = new Date(o.deliveryDate);
+    const inPeriod = invView === 'week' ? (d >= wStart && d < wEnd) : invView === 'fy' ? (d >= fStart && d < fEnd) : (d >= mStart && d < mEnd);
+    if (!inPeriod) return false;
+    const b = bars.find(x=>x.id===o.barId)||{barName:''};
+    if (b.barName.toLowerCase().includes('patel provision')) return false;
+    if (invEventName(o) !== null) return false;
+    return true;
+  }).sort((a,b)=>{
+    const ta = a.createdAt||a.deliveryDate||'';
+    const tb = b.createdAt||b.deliveryDate||'';
+    return tb.localeCompare(ta);
+  });
+
+  // Stores tab: Patel, BW Khar and Other Stores (Downpour, Seasons Wine) live under one tab with a selector
+  const STORE_TABS = [['PATEL','Patel Provision Stores'],['BWKHAR','BW Khar'],['STORES','Other Stores']];
+  const inStoreTab = STORE_TABS.some(t=>t[0]===invEntityTab);
+  if (inStoreTab) invStoreSel = invEntityTab;
+  const storeSubBar = inStoreTab ? `
+    <div style="display:flex;gap:6px;margin:-6px 0 16px;flex-wrap:wrap;align-items:center">
+      <span style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-right:4px">Store</span>
+      ${STORE_TABS.map(([k,l])=>`<button class="btn btn-sm ${invEntityTab===k?'btn-primary':'btn-ghost'}" onclick="invEntityTab='${k}';_renderPage()" style="padding:5px 14px;font-size:12px">${l}</button>`).join('')}
+    </div>` : '';
+  // Entity tabs
+  const entityTabBar = `
+    <div style="display:flex;gap:2px;background:var(--hover);border-radius:8px;padding:3px;width:fit-content;margin-bottom:16px;flex-wrap:wrap">
+      <button class="btn btn-sm ${invEntityTab==='SAGA'?'btn-primary':'btn-ghost'}"
+        onclick="invEntityTab='SAGA';_renderPage()" style="border:none;padding:6px 16px;font-size:13px">SAGA GYPSY</button>
+      <button class="btn btn-sm ${invEntityTab==='TWODOWN'?'btn-primary':'btn-ghost'}"
+        onclick="invEntityTab='TWODOWN';_renderPage()" style="border:none;padding:6px 16px;font-size:13px">TWO DOWN</button>
+      <button class="btn btn-sm ${invEntityTab==='PERBAR'?'btn-primary':'btn-ghost'}"
+        onclick="invEntityTab='PERBAR';_renderPage()" style="border:none;padding:6px 16px;font-size:13px">Per Bar</button>
+      <button class="btn btn-sm ${inStoreTab?'btn-primary':'btn-ghost'}"
+        onclick="invEntityTab=invStoreSel;_renderPage()" style="border:none;padding:6px 16px;font-size:13px">Stores</button>
+      <button class="btn btn-sm ${invEntityTab==='EVENTS'?'btn-primary':'btn-ghost'}"
+        onclick="invEntityTab='EVENTS';_renderPage()" style="border:none;padding:6px 16px;font-size:13px">Events</button>
+      <button class="btn btn-sm ${invEntityTab==='TOTAL'?'btn-primary':'btn-ghost'}"
+        onclick="invEntityTab='TOTAL';_renderPage()" style="border:none;padding:6px 16px;font-size:13px">Total Revenue</button>
+    </div>` + storeSubBar;
+
+  // Route to the combined Total Revenue view (Bars + Patel + Events)
+  if (invEntityTab === 'TOTAL') {
+    return renderInvTotal(entityTabBar, viewToggle, periodNav, wStart, wEnd, mStart, mEnd, selDate, filteredOrders, weekLabel, monthLabel, fStart, fEnd, fyLabel);
+  }
+  // Other Stores (Downpour, Seasons Wine): same card-per-store layout as Per Bar
+  if (invEntityTab === 'STORES') {
+    const storeOrders = filteredOrders.filter(o => { const b = bars.find(x=>x.id===o.barId)||{}; return /^(downpour|seasons wine)\b/i.test((b.barName||'').trim()); });
+    return renderInvPerBar(weekLabel, weekOpts, isCurrentWeek, storeOrders, entityTabBar, viewToggle, periodNav, monthLabel, isCurrentMonth);
+  }
+  // Route to Per-Bar view
+  if (invEntityTab === 'PERBAR') {
+    // Stores (BW Khar, Downpour, Seasons Wine) have their own Stores tab, so they are not listed per bar
+    const barOnlyOrders = filteredOrders.filter(o => { const b = bars.find(x=>x.id===o.barId)||{}; return !/^(bw khar|downpour|seasons wine)\b/i.test((b.barName||'').trim()); });
+    return renderInvPerBar(weekLabel, weekOpts, isCurrentWeek, barOnlyOrders, entityTabBar, viewToggle, periodNav, monthLabel, isCurrentMonth);
+  }
+  // Route to Patel Provision Stores view
+  if (invEntityTab === 'PATEL') {
+    return renderInvPatel(entityTabBar, viewToggle, periodNav, wStart, wEnd, invView==='fy'?fStart:mStart, invView==='fy'?fEnd:mEnd, selDate, weekLabel, monthLabel, fStart);
+  }
+  // Route to Events view
+  if (invEntityTab === 'EVENTS') {
+    return renderInvEvents(entityTabBar, viewToggle, periodNav, wStart, wEnd, invView==='fy'?fStart:mStart, invView==='fy'?fEnd:mEnd, weekLabel, invView==='fy'?fyLabel:monthLabel);
+  }
+
+  const tabOrders = filteredOrders.filter(o => {
+    const b = bars.find(x=>x.id===o.barId)||{};
+    const entity = orderInvoiceEntity(o, b);
+    const nm = (b.barName||'').trim();
+    if (invEntityTab === 'BWKHAR') return /^bw khar\b/i.test(nm);
+    if (invEntityTab === 'STORES') return /^(downpour|seasons wine)\b/i.test(nm);
+    return invEntityTab === 'SAGA' ? entity === 'SAGA GYPSY BEER PROJECT' : entity === 'TWO DOWN HOSPITALITY';
+  });
+
+  const periodLabel = invView === 'week' ? weekLabel : monthLabel;
+
+  if (filteredOrders.length === 0) {
+    return `
+      <div style="display:flex;gap:8px;align-items:center;margin-bottom:16px;flex-wrap:wrap">
+        ${periodNav}
+        <div style="margin-left:auto">${viewToggle}</div>
+      </div>
+      ${entityTabBar}
+      <div class="empty">No orders for this ${invView}</div>`;
+  }
+
+  const rows = tabOrders.map(o => {
+    const b = bars.find(x=>x.id===o.barId)||{barName:'Unknown'};
+    const rc = rateCard[b.id] || {};
+    const entity = orderInvoiceEntity(o, b);
+    const isSaga = entity === 'SAGA GYPSY BEER PROJECT';
+    const inv = invData[o.id] || {};
+    const histRow = HISTORICAL_INV_DATA[o.id];   // raised amounts for earlier orders; any discount typed on the row still applies
+    const mrpDisc = Number(inv.mrpDiscount)||0;
+    const svcDisc = Number(inv.svcDiscount)||0;
+
+    // MRP invoice: roundup(134.4 * 1.02 * total litres)
+    const totalLitres = o.items.reduce((s,i)=>s+(i.qty*(i.actualVol||i.size)),0);
+    const mrpGross = histRow ? (histRow.mrpAmount||0) : Math.ceil(MRP_PER_LITRE * 1.02 * totalLitres);
+    const mrpFinal = mrpGross - mrpDisc;
+
+    // Service invoice: service rate * total litres per beer (no GST added to gross)
+    let svcGross = 0;
+    let ratesMissing = false;
+    o.items.forEach(item => {
+      const r = rc[item.beer] || {};
+      if (r.rate) {
+        const svcRate = Number(r.rate) - MRP_PER_LITRE;
+        svcGross += svcRate * item.qty * item.size;
+      } else {
+        ratesMissing = true;
+      }
+    });
+    svcGross = parseFloat(svcGross.toFixed(2));
+    if (histRow) { svcGross = histRow.svcAmount||0; ratesMissing = false; }
+
+    // Final service = service amount - discount
+    const svcFinal = parseFloat((svcGross - svcDisc).toFixed(2));
+
+    // GST = Final Service - Net of GST
+    const gstAmt = isSaga ? parseFloat((svcFinal - svcFinal/1.18).toFixed(2)) : 0;
+
+    // Net of GST = Final Service / 1.18
+    const netOfGST = isSaga ? parseFloat((svcFinal / 1.18).toFixed(2)) : null;
+
+    const itemSummary = o.items.map(i=>`${i.qty}×${i.size}L ${i.beer}`).join(', ');
+
+    const fmt2 = n => n.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2});
+
+    return `<tr>
+      <td>
+        <div style="font-weight:600">${b.barName}</div>
+        <div style="font-size:11px;color:var(--muted);margin-top:2px">${fmtDate(o.deliveryDate)} · ${itemSummary}</div>
+        <div style="font-size:11px;color:var(--muted);margin-top:1px">${totalLitres}L · Invoice by <b>${entity}</b></div>
+        ${ratesMissing?`<div style="font-size:11px;color:var(--red);margin-top:2px">⚠ Some beers missing rate card entry</div>`:''}
+      </td>
+      <td style="font-family:monospace;font-size:13px;text-align:right">₹${mrpGross.toLocaleString('en-IN')}</td>
+      <td style="text-align:right">
+        <input type="number" min="0" class="inp" style="width:90px;font-size:12px;padding:4px 8px;text-align:right"
+          value="${mrpDisc||''}" placeholder="0"
+          data-inv-mrpdisc="${o.id}">
+      </td>
+      <td style="font-family:monospace;font-size:13px;font-weight:700;text-align:right;color:${mrpFinal<0?'var(--red)':'var(--text)'}">
+        ₹${mrpFinal.toLocaleString('en-IN')}
+      </td>
+      <td style="font-family:monospace;font-size:13px;text-align:right">₹${fmt2(svcGross)}</td>
+      <td style="text-align:right">
+        <input type="number" min="0" class="inp" style="width:90px;font-size:12px;padding:4px 8px;text-align:right"
+          value="${svcDisc||''}" placeholder="0"
+          data-inv-svcdisc="${o.id}">
+      </td>
+      <td style="font-family:monospace;font-size:13px;font-weight:700;text-align:right;color:${svcFinal<0?'var(--red)':'var(--text)'}">
+        ₹${fmt2(svcFinal)}
+      </td>
+      ${invEntityTab==='SAGA' ? `
+      <td style="font-family:monospace;font-size:13px;text-align:right;color:var(--muted)">
+        ${isSaga ? `₹${fmt2(gstAmt)} <span style="font-size:10px">(18%)</span>` : '—'}
+      </td>
+      <td style="font-family:monospace;font-size:13px;font-weight:700;text-align:right">
+        ${netOfGST !== null ? `₹${fmt2(netOfGST)}` : '—'}
+      </td>` : ''}
+      <td>
+        <button class="btn btn-primary btn-sm" onclick="saveInvRow('${o.id}')">Save</button>
+      </td>
+    </tr>`;
+  }).join('');
+
+  // Totals
+  let totalMrpFinal=0, totalSvcFinal=0, totalGst=0, totalNetOfGST=0;
+  tabOrders.forEach(o=>{
+    const b = bars.find(x=>x.id===o.barId)||{};
+    const rc = rateCard[b.id]||{};
+    const entity = orderInvoiceEntity(o, b);
+    const isSaga = entity==='SAGA GYPSY BEER PROJECT';
+    const hist = HISTORICAL_INV_DATA[o.id];
+    const inv = invData[o.id]||{};
+    let mrpFinal, svcFinal;
+    if (hist) {
+      mrpFinal = (hist.mrpAmount||0) - (Number(inv.mrpDiscount)||0);
+      svcFinal = (hist.svcAmount||0) - (Number(inv.svcDiscount)||0);
+    } else {
+      const totalLitres = (o.items||[]).reduce((s,i)=>s+(i.qty*i.size),0);
+      const mrpGross = Math.ceil(MRP_PER_LITRE*1.02*totalLitres);
+      mrpFinal = mrpGross-(Number(inv.mrpDiscount)||0);
+      let svcGross=0;
+      (o.items||[]).forEach(item=>{ const r=(rc[item.beer]||{}); if(r.rate) svcGross+=(Number(r.rate)-MRP_PER_LITRE)*item.qty*item.size; });
+      svcFinal = parseFloat((svcGross-(Number(inv.svcDiscount)||0)).toFixed(2));
+    }
+    const gst = isSaga ? parseFloat((svcFinal - svcFinal/1.18).toFixed(2)) : 0;
+    const netOfGST = isSaga ? parseFloat((svcFinal/1.18).toFixed(2)) : svcFinal;
+    totalMrpFinal+=mrpFinal; totalSvcFinal+=svcFinal; totalGst+=gst; totalNetOfGST+=netOfGST;
+  });
+  const fmt2tot = n => n.toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
+
+  // BW Khar: revenue is the gross collected (sheet's Bill Amount) where entered, else the billable amount, per month
+  let bwGrossT = 0, bwRev = totalMrpFinal + totalSvcFinal, bwEntry = '';
+  if (invEntityTab === 'BWKHAR') {
+    const billBy = {};
+    tabOrders.forEach(o => { const mk = String(o.deliveryDate||'').slice(0,7); const bl = invOrderBill(o); billBy[mk] = (billBy[mk]||0) + bl.mrp + bl.svc; });
+    const mks = bwMonthKeys(fStart, selDate);
+    if (mks.length) {
+      bwRev = 0;
+      mks.forEach(k => { const g = bwGrossOf(k); bwGrossT += g; bwRev += g > 0 ? g : (billBy[k]||0); });
+      if (bwGrossT > 0) { totalMrpFinal = bwRev; totalSvcFinal = 0; }   // BW Khar: revenue is the MRP bill, service 0
+    }
+    if (invView === 'month') {
+      const mk = mks[0], sv = patelMonthlyService['bw:'+mk] || {};
+      bwEntry = `<div class="card" style="margin-bottom:20px"><div class="section-title">BW Khar Bill Amount for the month — total of the Bill Amount column (E) in the BW Khar workbook (used as gross revenue; service is 0)</div>
+        <div><label class="lbl">${monthLabel}</label><div style="display:flex;gap:8px;align-items:center">
+          <input type="number" min="0" class="inp" style="width:160px" placeholder="0" value="${sv.g||''}" data-patel-g="bw:${mk}">
+          <button class="btn btn-primary btn-sm" onclick="savePatelHalf('bw:${mk}','g',this)">Save</button></div></div></div>` + invSoldEntry('bw:'+mk, monthLabel);
+    }
+  }
+
+  return `
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:16px;flex-wrap:wrap">
+      ${periodNav}
+      <div style="margin-left:auto;display:flex;align-items:center;gap:12px">
+        ${viewToggle}
+        <span style="font-size:12px;color:var(--muted)">MRP = roundup(₹134.4 × 1.02 × litres) · SAGA service includes 18% GST</span>
+      </div>
+    </div>
+    ${entityTabBar}
+    <div style="display:grid;grid-template-columns:${invEntityTab==='BWKHAR'?'repeat(5,1fr)':invEntityTab==='SAGA'?'repeat(4,1fr)':'repeat(3,1fr)'};gap:12px;margin-bottom:20px;max-width:100%">
+      <div class="card" style="padding:16px;text-align:center">
+        <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">MRP Total</div>
+        <div style="font-size:20px;font-weight:700">₹${totalMrpFinal.toLocaleString('en-IN')}</div>
+      </div>
+      <div class="card" style="padding:16px;text-align:center">
+        <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">Service Total</div>
+        <div style="font-size:20px;font-weight:700">₹${fmt2tot(totalSvcFinal)}</div>
+      </div>
+      <div class="card" style="padding:16px;text-align:center">
+        <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">Total Revenue</div>
+        <div style="font-size:20px;font-weight:700">₹${fmt2tot(bwRev)}</div>
+      </div>
+      
+      ${invEntityTab==='SAGA' ? `
+      <div class="card" style="padding:16px;text-align:center">
+        <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">GST Total</div>
+        <div style="font-size:20px;font-weight:700">₹${fmt2tot(totalGst)}</div>
+      </div>` : ''}
+      ${invEntityTab==='BWKHAR' ? invLitresCard(tabOrders.reduce((t,o)=>t+invLitresSold(o),0), false, 'Litres Shipped') + invSoldCard(bwMonthKeys(fStart, selDate).map(k=>'bw:'+k)) : ''}
+    </div>
+    ${bwEntry}
+    <div class="card" style="padding:0">
+      <div class="tbl-wrap">
+        <table class="tbl">
+          <thead><tr>
+            <th>Bar / Order</th>
+            <th style="text-align:right">MRP Amount</th>
+            <th style="text-align:right">MRP Discount</th>
+            <th style="text-align:right">Final MRP</th>
+            <th style="text-align:right">Service Amount</th>
+            <th style="text-align:right">Svc Discount</th>
+            <th style="text-align:right">Final Service</th>
+            ${invEntityTab==='SAGA' ? `
+            <th style="text-align:right">GST (18%)</th>
+            <th style="text-align:right">Net of GST</th>` : ''}
+            <th></th>
+          </tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+
+// ── Total Revenue (all streams) ───────────────────────────────────────────
+// Adds up the MRP bill and Service bill across Bars (SAGA + Two Down), Patel
+// Provision Stores and Events for the selected week / month, using exactly the
+// same per-order figures as the other Invoicing tabs.
+// GST: a Service bill raised by SAGA is GST-inclusive (18%), so the GST in it is
+// service − service/1.18. Two Down service bills carry no GST in this app.
+// MRP bills never carry GST here.
+function renderInvTotal(entityTabBar, viewToggle, periodNav, wStart, wEnd, mStart, mEnd, selDate, barOrders, weekLabel, monthLabel, fStart, fEnd, fyLabel) {
+  const fmt2 = n => n.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2});
+  const SAGA = 'SAGA GYPSY BEER PROJECT';
+  const gstIn = (svc, entity) => entity === SAGA ? svc - svc/1.18 : 0;
+  const inPeriod = o => { const d = new Date(o.deliveryDate); return invView === 'week' ? (d >= wStart && d < wEnd) : invView === 'fy' ? (d >= fStart && d < fEnd) : (d >= mStart && d < mEnd); };
+  const streams = [];   // { label, mrp, svc, gst, note }
+  let totLitres = 0;
+  // Litres actually shipped (same rule as the Dashboard): live orders count the litres filled into
+  // their assigned kegs (nothing until kegs are assigned); historical orders count qty × actual/keg volume.
+  const ordLitres = o => {
+    if (!o) return 0;
+    if (o.source === 'historical') return (o.items||[]).reduce((s,i)=>s+(Number(i.qty)||0)*(Number(i.actualVol||i.size)||0),0);
+    return (o.assignedKegs||[]).reduce((s,ak)=>s+(ak.fills||[]).reduce((s2,f)=>s2+(Number(f.litres)||0),0),0);
+  };
+
+  // 1) Bars — SAGA and Two Down (Patel and Events are already excluded from barOrders)
+  const barStream = { saga:{label:'Bars — SAGA GYPSY', mrp:0, svc:0, gst:0}, td:{label:'Bars — TWO DOWN', mrp:0, svc:0, gst:0} };
+  const bwStream = { label:'BW Khar', mrp:0, svc:0, gst:0 };   // store: revenue is its gross collected (sheet's Bill Amount)
+  const otherStoreStream = { label:'Other Stores', mrp:0, svc:0, gst:0, note:'Downpour, Seasons Wine' };
+  const bwBill = {};                                           // billable (MRP + service) by month, for months with no gross entered
+  barOrders.forEach(o => {
+    const b = bars.find(x=>x.id===o.barId)||{};
+    const rc = rateCard[b.id]||{};
+    const entity = orderInvoiceEntity(o, b);
+    const hist = HISTORICAL_INV_DATA[o.id];
+    const inv = invData[o.id]||{};
+    let mrp, svc;
+    if (hist) { mrp = (hist.mrpAmount||0) - (Number(inv.mrpDiscount)||0); svc = (hist.svcAmount||0) - (Number(inv.svcDiscount)||0); }
+    else {
+      const litres = (o.items||[]).reduce((s,i)=>s+(i.qty*i.size),0);
+      mrp = Math.ceil(MRP_PER_LITRE*1.02*litres) - (Number(inv.mrpDiscount)||0);
+      let g = 0;
+      (o.items||[]).forEach(item=>{ const r=(rc[item.beer]||{}); if(r.rate) g += (Number(r.rate)-MRP_PER_LITRE)*item.qty*item.size; });
+      svc = parseFloat((g - (Number(inv.svcDiscount)||0)).toFixed(2));
+    }
+    totLitres += ordLitres(o);
+    const isBw = isBwKhar(b);
+    const isOtherStore = /^(downpour|seasons wine)\b/i.test((b.barName||'').trim());
+    const t = isBw ? bwStream : isOtherStore ? otherStoreStream : (entity === SAGA ? barStream.saga : barStream.td);
+    t.mrp += mrp; t.svc += svc; t.gst += gstIn(svc, entity);
+    if (isBw) { const mk = String(o.deliveryDate||'').slice(0,7); bwBill[mk] = (bwBill[mk]||0) + mrp + svc; }
+  });
+  streams.push(barStream.saga, barStream.td);
+  const otherStoreIdx = streams.length;   // Other Stores row is added after Patel and BW Khar
+
+  // 2) Patel Provision Stores — MRP auto; Service is typed per half-month (month view only)
+  const patelBar = bars.find(b => (b.barName||'').toLowerCase().includes('patel provision')) || {id:-1};
+  // Patel service bills: raised by SAGA (GST-inclusive) before June 2026, by
+  // Two Down (no GST) from June 2026 onward.
+  const PATEL_TWODOWN_FROM = '2026-06';
+  let pMrp = 0;
+  const pMrpByMonth = {};
+  [...orders, ...HISTORICAL_ORDERS].filter(o => o.barId === patelBar.id && inPeriod(o)).forEach(o => {
+    const hist = HISTORICAL_INV_DATA[o.id];
+    const litres = (o.items||[]).reduce((s,i)=>s+(i.qty*i.size),0);
+    totLitres += ordLitres(o);
+    const m = hist ? (hist.mrpAmount||0) : Math.ceil(MRP_PER_LITRE*1.02*litres);
+    pMrp += m;
+    const mk = String(o.deliveryDate||'').slice(0,7);
+    pMrpByMonth[mk] = (pMrpByMonth[mk]||0) + m;
+  });
+  let pSvc = 0, pGst = 0, pNote = 'Service is entered per month — shown in Month and FY views only';
+  const patelMonthSvc = (key) => {
+    const sv = patelMonthlyService[key] || {};
+    const amt = (Number(sv.h1)||0) + (Number(sv.h2)||0);
+    const raisedBy = key >= PATEL_TWODOWN_FROM ? 'TWO DOWN HOSPITALITY' : SAGA;
+    return { amt, gst: gstIn(amt, raisedBy), raisedBy };
+  };
+  if (invView === 'month') {
+    const key = `${selDate.getFullYear()}-${String(selDate.getMonth()+1).padStart(2,'0')}`;
+    const r = patelMonthSvc(key);
+    pSvc = r.amt; pGst = r.gst;
+    pNote = r.raisedBy === SAGA ? 'Service bill raised by SAGA — includes 18% GST' : 'Service bill raised by Two Down — no GST';
+  } else if (invView === 'fy') {
+    for (let m = 0; m < 12; m++) {
+      const d = new Date(fStart.getFullYear(), 3 + m, 1);
+      const r = patelMonthSvc(`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`);
+      pSvc += r.amt; pGst += r.gst;
+    }
+    pNote = 'Sum of the monthly service bills; GST only on months raised by SAGA (before June 2026)';
+  }
+  // Revenue for Patel = gross collected from customers (before Patel's commission), not the billable
+  // MRP + Service amount. Gross is entered per half-month on the Patel tab; a month with no gross
+  // entered falls back to its billable amount. Week view has no monthly figures, so it stays billable.
+  let pRev = pMrp + pSvc;
+  if (invView !== 'week') {
+    const monthKeys = invView === 'fy'
+      ? Array.from({length:12}, (_,m)=>{ const d = new Date(fStart.getFullYear(), 3+m, 1); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`; })
+      : [`${selDate.getFullYear()}-${String(selDate.getMonth()+1).padStart(2,'0')}`];
+    let usedGross = false, missing = false;
+    pRev = 0;
+    monthKeys.forEach(k => {
+      const sv = patelMonthlyService[k] || {};
+      const g = (Number(sv.g1)||0) + (Number(sv.g2)||0);
+      const bill = (pMrpByMonth[k]||0) + patelMonthSvc(k).amt;
+      if (g > 0) { pRev += g; usedGross = true; } else { pRev += bill; if (bill > 0) missing = true; }
+    });
+    pNote += ' · Revenue = gross collected (before Patel commission)' + (missing && usedGross ? ' — some months have no gross entered yet, billable used' : (missing ? ' — no gross entered, billable used' : ''));
+  }
+  streams.push({ label:'Patel Provision Stores', mrp:pMrp, svc:pSvc, gst:pGst, rev:pRev, note:pNote });
+
+  // BW Khar: revenue is the gross collected (the sheet's Bill Amount) for each month that has one, otherwise
+  // that month's billable amount. Week view has no monthly figures, so it stays billable.
+  {
+    let rev = bwStream.mrp + bwStream.svc, gTot = 0;
+    if (invView !== 'week') {
+      rev = 0;
+      const mks = bwMonthKeys(fStart, selDate);
+      mks.forEach(k => { const g = bwGrossOf(k); gTot += g; rev += g > 0 ? g : (bwBill[k]||0); });
+    }
+    if (rev > 0 || bwStream.mrp + bwStream.svc > 0) {
+      bwStream.rev = rev;
+      if (gTot > 0) { bwStream.mrp = rev; bwStream.svc = 0; bwStream.gst = 0; }   // revenue = MRP bill, service 0
+      bwStream.note = gTot > 0 ? 'Revenue = Bill Amount from the BW Khar workbook (service 0)' : 'No Bill Amount entered — computed billable amount used';
+      streams.push(bwStream);
+    }
+  }
+
+  if (otherStoreStream.mrp + otherStoreStream.svc > 0) streams.push(otherStoreStream);
+
+  // 3) Events — MRP and Service typed per event order
+  let eMrp = 0, eSvc = 0, eGst = 0, eRev = 0, eGross = false;
+  [...orders, ...HISTORICAL_ORDERS].filter(o => invEventName(o) !== null && inPeriod(o)).forEach(o => {
+    const b = bars.find(x=>x.id===o.barId)||{};
+    const eb = invEventBill(o);
+    const m = eb.mrp, sv = eb.svc;
+    totLitres += ordLitres(o);
+    eMrp += m; eSvc += sv; eGst += gstIn(sv, orderInvoiceEntity(o, b));
+    eRev += invEventRev(o); if (Number((invData[o.id]||{}).grossManual)>0) eGross = true;
+  });
+  streams.push({ label:'Events', mrp:eMrp, svc:eSvc, gst:eGst, rev:eRev, note: eGross ? 'Revenue = gross collected where entered (before commission), otherwise MRP + Service' : '' });
+
+  const revOf = x => x.rev !== undefined ? x.rev : x.mrp + x.svc;
+  // Bars — SAGA GYPSY and Bars — TWO DOWN are shown as one clickable "Bars" line that expands into the two
+  {
+    const labels = ['Bars — SAGA GYPSY','Bars — TWO DOWN'];
+    const kids = streams.filter(x => labels.includes(x.label)).map(x => ({...x, label: x.label.replace('Bars — ','')}));
+    if (kids.length) {
+      const at = streams.findIndex(x => labels.includes(x.label));
+      const rest = streams.filter(x => !labels.includes(x.label));
+      rest.splice(at, 0, { label:'Bars', mrp:kids.reduce((t,x)=>t+x.mrp,0), svc:kids.reduce((t,x)=>t+x.svc,0), gst:kids.reduce((t,x)=>t+x.gst,0), rev:kids.reduce((t,x)=>t+revOf(x),0), children:kids, toggle:'bars' });
+      streams.length = 0; streams.push(...rest);
+    }
+  }
+  // Patel, BW Khar and Other Stores are shown as one clickable "Stores" line that expands into the three
+  {
+    const labels = ['Patel Provision Stores','BW Khar','Other Stores'];
+    const kids = streams.filter(x => labels.includes(x.label));
+    if (kids.length) {
+      const at = streams.indexOf(kids[0]);
+      const rest = streams.filter(x => !labels.includes(x.label));
+      rest.splice(at, 0, { label:'Stores', mrp:kids.reduce((t,x)=>t+x.mrp,0), svc:kids.reduce((t,x)=>t+x.svc,0), gst:kids.reduce((t,x)=>t+x.gst,0), rev:kids.reduce((t,x)=>t+revOf(x),0), children:kids, toggle:'stores' });
+      streams.length = 0; streams.push(...rest);
+    }
+  }
+  const tMrp = streams.reduce((s,x)=>s+x.mrp,0), tSvc = streams.reduce((s,x)=>s+x.svc,0), tGst = streams.reduce((s,x)=>s+x.gst,0), tRev = streams.reduce((s,x)=>s+revOf(x),0);
+  const box = (label, val) => `<div class="card" style="padding:16px;text-align:center">
+      <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">${label}</div>
+      <div style="font-size:20px;font-weight:700">₹${fmt2(val)}</div></div>`;
+  const litresBox = `<div class="card" style="padding:16px;text-align:center">
+      <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">Total Litres Shipped</div>
+      <div style="font-size:20px;font-weight:700">${totLitres.toLocaleString('en-IN',{maximumFractionDigits:1})} L</div></div>`;
+
+  return `
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:16px;flex-wrap:wrap">
+      ${periodNav}
+      <div style="margin-left:auto;display:flex;align-items:center;gap:12px">
+        ${viewToggle}
+        <span style="font-size:12px;color:var(--muted)">${invView==='fy' ? fyLabel+' · ' : ''}Bars + Patel + Events · SAGA service bills include 18% GST</span>
+      </div>
+    </div>
+    ${entityTabBar}
+    <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:20px">
+      ${box('Total MRP Bill', tMrp)}
+      ${box('Total Service Bill', tSvc)}
+      ${box('Total Revenue', tRev)}
+      ${box('Total GST', tGst)}
+      ${litresBox}
+    </div>
+    <div class="card" style="padding:0">
+      <div class="tbl-wrap">
+        <table class="tbl">
+          <thead><tr><th>Stream</th><th style="text-align:right">MRP Bill</th><th style="text-align:right">Service Bill</th><th style="text-align:right">Revenue</th><th style="text-align:right">GST</th></tr></thead>
+          <tbody>${streams.map(x=>{
+            const row = (y, kid) => `<tr${y.children?` onclick="${y.toggle==='bars'?'invBarsOpen':'invStoresOpen'}=!${y.toggle==='bars'?'invBarsOpen':'invStoresOpen'};_renderPage()" style="cursor:pointer"`:''}>
+            <td${kid?' style="padding-left:34px"':''}><div style="font-weight:${kid?500:600};${kid?'font-size:13px':''}">${y.children?`<span style="display:inline-block;width:16px;color:var(--muted)">${(y.toggle==='bars'?invBarsOpen:invStoresOpen)?'▼':'▶'}</span>`:''}${y.label}</div>${y.note?`<div style="font-size:11px;color:var(--muted)${y.children?'':''}">${y.note}</div>`:''}</td>
+            <td style="font-family:monospace;text-align:right">₹${fmt2(y.mrp)}</td>
+            <td style="font-family:monospace;text-align:right">₹${fmt2(y.svc)}</td>
+            <td style="font-family:monospace;text-align:right;font-weight:700">₹${fmt2(revOf(y))}</td>
+            <td style="font-family:monospace;text-align:right;color:var(--muted)">₹${fmt2(y.gst)}</td></tr>`;
+            return row(x,false) + ((x.children && (x.toggle==='bars'?invBarsOpen:invStoresOpen)) ? x.children.map(k=>row(k,true)).join('') : '');
+          }).join('')}</tbody>
+          <tfoot><tr style="font-weight:700"><td>Total</td>
+            <td style="font-family:monospace;text-align:right">₹${fmt2(tMrp)}</td>
+            <td style="font-family:monospace;text-align:right">₹${fmt2(tSvc)}</td>
+            <td style="font-family:monospace;text-align:right">₹${fmt2(tRev)}</td>
+            <td style="font-family:monospace;text-align:right">₹${fmt2(tGst)}</td></tr></tfoot>
+        </table>
+      </div>
+    </div>`;
+}
+
+// ── Patel Provision Stores ───────────────────────────────────────────────
+// Week view: MRP is calculated automatically (same formula as every other
+// bar); no service figure is shown for a week — Patel's service amount is
+// only ever entered per half-month (see below).
+// Month view: MRP is still calculated automatically (summed across the whole
+// month), but the Service amount is typed in manually as two entries — one
+// for the 1st–15th, one for the 16th to the end of the month (28th/29th/30th/31st,
+// whichever applies).
+function renderInvPatel(entityTabBar, viewToggle, periodNav, wStart, wEnd, mStart, mEnd, selDate, weekLabel, monthLabel, fStart) {
+  const patelBar = bars.find(b => (b.barName||'').toLowerCase().includes('patel provision')) || {id:-1,barName:'Patel Provision Stores'};
+  const allPatelOrders = [...orders, ...HISTORICAL_ORDERS].filter(o => o.barId === patelBar.id);
+  const fmt2 = n => n.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2});
+
+  const periodOrders = (invView === 'week'
+    ? allPatelOrders.filter(o => { const d = new Date(o.deliveryDate); return d >= wStart && d < wEnd; })
+    : allPatelOrders.filter(o => { const d = new Date(o.deliveryDate); return d >= mStart && d < mEnd; })
+  ).sort((a,b) => a.deliveryDate.localeCompare(b.deliveryDate));
+
+  const orderRows = periodOrders.map(o => {
+    const hist = HISTORICAL_INV_DATA[o.id];
+    const totalLitres = (o.items||[]).reduce((s,i)=>s+(i.qty*i.size),0);
+    const mrpAmount = hist ? (hist.mrpAmount||0) : Math.ceil(MRP_PER_LITRE * 1.02 * totalLitres);
+    const itemSummary = (o.items||[]).map(i=>`${i.qty}×${i.size}L ${i.beer}`).join(', ');
+    return { mrpAmount, row: `<tr>
+      <td>
+        <div style="font-weight:600">${fmtDate(o.deliveryDate)}</div>
+        <div style="font-size:11px;color:var(--muted);margin-top:2px">${itemSummary}</div>
+      </td>
+      <td style="font-family:monospace;font-size:13px;text-align:right">${totalLitres}L</td>
+      <td style="font-family:monospace;font-size:13px;font-weight:700;text-align:right">₹${mrpAmount.toLocaleString('en-IN')}</td>
+    </tr>` };
+  });
+  const totalMrp = orderRows.reduce((s,r)=>s+r.mrpAmount, 0);
+
+  // FY view: service and gross are the sums of the monthly entries; revenue uses gross where entered
+  // (before Patel's commission), else that month's billable amount — same rule as the Total Revenue tab.
+  if (invView === 'fy') {
+    const mrpByMonth = {};
+    periodOrders.forEach(o => {
+      const hist = HISTORICAL_INV_DATA[o.id];
+      const L = (o.items||[]).reduce((s,i)=>s+(i.qty*i.size),0);
+      const m = hist ? (hist.mrpAmount||0) : Math.ceil(MRP_PER_LITRE * 1.02 * L);
+      const mk = String(o.deliveryDate||'').slice(0,7);
+      mrpByMonth[mk] = (mrpByMonth[mk]||0) + m;
+    });
+    let svcT = 0, grossT = 0, revT = 0;
+    for (let m = 0; m < 12; m++) {
+      const d = new Date(fStart.getFullYear(), 3 + m, 1);
+      const k = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;
+      const sv = patelMonthlyService[k] || {};
+      const svc = (Number(sv.h1)||0) + (Number(sv.h2)||0);
+      const g = (Number(sv.g1)||0) + (Number(sv.g2)||0);
+      svcT += svc; grossT += g;
+      revT += g > 0 ? g : (mrpByMonth[k]||0) + svc;
+    }
+    const card = (l, v) => `<div class="card" style="padding:16px;text-align:center"><div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">${l}</div><div style="font-size:20px;font-weight:700">₹${fmt2(v)}</div></div>`;
+    return `
+      <div style="display:flex;gap:8px;align-items:center;margin-bottom:16px;flex-wrap:wrap">
+        ${periodNav}
+        <div style="margin-left:auto;display:flex;align-items:center;gap:12px">
+          ${viewToggle}
+          <span style="font-size:12px;color:var(--muted)">Service and gross come from the Patel sheet; view or correct them in Month view</span>
+        </div>
+      </div>
+      ${entityTabBar}
+      <div style="display:grid;grid-template-columns:repeat(6,1fr);gap:12px;margin-bottom:20px">
+        ${card('MRP Total', totalMrp)}${card('Service Total', svcT)}${card('Gross Collected', grossT)}${card('Total Revenue', revT)}${invLitresCard(periodOrders.reduce((s,o)=>s+invLitresSold(o),0), false, 'Litres Shipped')}${invSoldCard(Array.from({length:12},(_,m)=>{ const d=new Date(fStart.getFullYear(),3+m,1); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`; }))}
+      </div>
+      <div class="card" style="padding:0"><div class="tbl-wrap"><table class="tbl">
+        <thead><tr><th>Delivery</th><th style="text-align:right">Litres</th><th style="text-align:right">MRP Amount</th></tr></thead>
+        <tbody>${orderRows.map(r=>r.row).join('') || `<tr><td colspan="3" class="empty">No orders for this FY</td></tr>`}</tbody>
+      </table></div></div>`;
+  }
+
+  // Half-month service entries — month view only
+  let monthKey = '', h1 = 0, h2 = 0, g1 = 0, g2 = 0, halfMonthBlock = '', grandTotal = totalMrp;
+  if (invView === 'month') {
+    const y = selDate.getFullYear(), m = selDate.getMonth();
+    monthKey = `${y}-${String(m+1).padStart(2,'0')}`;
+    const daysInMonth = new Date(y, m+1, 0).getDate();
+    const saved = patelMonthlyService[monthKey] || {};
+    h1 = Number(saved.h1)||0;
+    h2 = Number(saved.h2)||0;
+    grandTotal = totalMrp + h1 + h2;
+    g1 = Number(saved.g1)||0; g2 = Number(saved.g2)||0;
+    halfMonthBlock = `
+      <div class="card" style="margin-top:16px">
+        <div class="section-title">Service Amount — Service Bill per half-month, from the Patel sheet (editable to correct)</div>
+        <div class="grid2" style="gap:16px">
+          <div>
+            <label class="lbl">1 – 15 ${monthLabel}</label>
+            <div style="display:flex;gap:8px;align-items:center">
+              <input type="number" min="0" class="inp" style="width:140px" placeholder="0"
+                value="${h1||''}" data-patel-h1="${monthKey}">
+              <button class="btn btn-primary btn-sm" onclick="savePatelHalf('${monthKey}','h1',this)">Save</button>
+            </div>
+          </div>
+          <div>
+            <label class="lbl">16 – ${daysInMonth} ${monthLabel}</label>
+            <div style="display:flex;gap:8px;align-items:center">
+              <input type="number" min="0" class="inp" style="width:140px" placeholder="0"
+                value="${h2||''}" data-patel-h2="${monthKey}">
+              <button class="btn btn-primary btn-sm" onclick="savePatelHalf('${monthKey}','h2',this)">Save</button>
+            </div>
+          </div>
+        </div>
+        <div class="section-title" style="margin-top:18px">Gross collected — Revenue Collected per half-month, before Patel's commission (used for Total Revenue)</div>
+        <div class="grid2" style="gap:16px">
+          <div>
+            <label class="lbl">1 – 15 ${monthLabel}</label>
+            <div style="display:flex;gap:8px;align-items:center">
+              <input type="number" min="0" class="inp" style="width:140px" placeholder="0"
+                value="${g1||''}" data-patel-g1="${monthKey}">
+              <button class="btn btn-primary btn-sm" onclick="savePatelHalf('${monthKey}','g1',this)">Save</button>
+            </div>
+          </div>
+          <div>
+            <label class="lbl">16 – ${daysInMonth} ${monthLabel}</label>
+            <div style="display:flex;gap:8px;align-items:center">
+              <input type="number" min="0" class="inp" style="width:140px" placeholder="0"
+                value="${g2||''}" data-patel-g2="${monthKey}">
+              <button class="btn btn-primary btn-sm" onclick="savePatelHalf('${monthKey}','g2',this)">Save</button>
+            </div>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  const periodLabel = invView === 'week' ? weekLabel : monthLabel;
+
+  return `
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:16px;flex-wrap:wrap">
+      ${periodNav}
+      <div style="margin-left:auto;display:flex;align-items:center;gap:12px">
+        ${viewToggle}
+        <span style="font-size:12px;color:var(--muted)">MRP = roundup(₹134.4 × 1.02 × litres)</span>
+      </div>
+    </div>
+    ${entityTabBar}
+    <div style="display:grid;grid-template-columns:${invView==='month'?'repeat(6,1fr)':'repeat(3,1fr)'};gap:12px;margin-bottom:20px;max-width:100%">
+      <div class="card" style="padding:16px;text-align:center">
+        <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">MRP Total</div>
+        <div style="font-size:20px;font-weight:700">₹${totalMrp.toLocaleString('en-IN')}</div>
+      </div>
+      ${invView==='month' ? `
+      <div class="card" style="padding:16px;text-align:center">
+        <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">Service (1–15)</div>
+        <div style="font-size:20px;font-weight:700">₹${fmt2(h1)}</div>
+      </div>
+      <div class="card" style="padding:16px;text-align:center">
+        <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">Service (16–end)</div>
+        <div style="font-size:20px;font-weight:700">₹${fmt2(h2)}</div>
+      </div>` : ''}
+      <div class="card" style="padding:16px;text-align:center">
+        <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">Total Revenue${(g1+g2)>0?' (gross)':''}</div>
+        <div style="font-size:20px;font-weight:700">₹${fmt2((g1+g2)>0 ? g1+g2 : grandTotal)}</div>
+      </div>
+      ${invLitresCard(periodOrders.reduce((s,o)=>s+invLitresSold(o),0), false, 'Litres Shipped')}
+      ${invView==='month' ? invSoldCard([monthKey]) : ''}
+    </div>
+    ${invView==='month' ? invSoldEntry(monthKey, monthLabel) : ''}
+    <div class="card" style="padding:0">
+      <div class="tbl-wrap">
+        <table class="tbl">
+          <thead><tr>
+            <th>Delivery</th>
+            <th style="text-align:right">Litres</th>
+            <th style="text-align:right">MRP Amount</th>
+          </tr></thead>
+          <tbody>${orderRows.map(r=>r.row).join('') || `<tr><td colspan="3" class="empty">No orders for this ${invView}</td></tr>`}</tbody>
+        </table>
+      </div>
+    </div>
+    ${halfMonthBlock}`;
+}
+
+// ── Events ────────────────────────────────────────────────────────────────
+// Both MRP and Service amounts are entered manually per event order — each
+// event tends to have its own one-off pricing, so no formula/rate card applies.
+function renderInvEvents(entityTabBar, viewToggle, periodNav, wStart, wEnd, mStart, mEnd, weekLabel, monthLabel) {
+  const allEventOrders = [...orders, ...HISTORICAL_ORDERS].filter(o => invEventName(o) !== null);
+  const fmt2 = n => n.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2});
+
+  const periodOrders = (invView === 'week'
+    ? allEventOrders.filter(o => { const d = new Date(o.deliveryDate); return d >= wStart && d < wEnd; })
+    : allEventOrders.filter(o => { const d = new Date(o.deliveryDate); return d >= mStart && d < mEnd; })
+  ).sort((a,b) => a.deliveryDate.localeCompare(b.deliveryDate));
+
+  // Actual litres filled for the event — not the nominal keg size. Historical
+  // orders record the real fill in `actualVol` on each item (falling back to
+  // nominal size when a specific fill wasn't logged); live orders record the
+  // real fill per keg in `assignedKegs[].fills[]` once kegs are assigned.
+  const eventLitres = (o) => {
+    if (o.source === 'historical') {
+      return (o.items||[]).reduce((s,i)=>s+(Number(i.qty)||0)*(Number(i.actualVol||i.size)||0), 0);
+    }
+    if ((o.assignedKegs||[]).length) {
+      return (o.assignedKegs||[]).reduce((s,ak)=>s+(ak.fills||[]).reduce((s2,f)=>s2+(Number(f.litres)||0),0), 0);
+    }
+    return null; // not yet filled/assigned — nothing measured yet
+  };
+
+  const orderRow = (o, kid) => {
+    const b = bars.find(x=>x.id===o.barId);
+    const eb = invEventBill(o);
+    const mrpManual = eb.mrp;
+    const svcManual = eb.svc;
+    const grossManual = Number((invData[o.id]||{}).grossManual)||0;
+    const itemSummary = (o.items||[]).map(i=>`${i.qty}×${i.size}L ${i.beer}`).join(', ');
+    const litres = eventLitres(o);
+    return `<tr>
+      <td${kid?' style="padding-left:34px"':''}>
+        <div style="font-weight:600">${invEventName(o)}${(b && !b.isEvent && b.barName.trim() !== invEventName(o)) ? ` <span style="font-weight:400;font-size:11px;color:var(--muted)">· ${b.barName}</span>` : ''}</div>
+        <div style="font-size:11px;color:var(--muted);margin-top:2px">${fmtDate(o.deliveryDate)} · ${itemSummary}</div>
+      </td>
+      <td style="text-align:right;font-family:monospace;font-size:13px;font-weight:700">${litres!=null?litres.toLocaleString('en-IN',{maximumFractionDigits:1})+'L':'<span style="font-weight:400;color:var(--muted);font-family:inherit">—</span>'}</td>
+      <td style="text-align:right">
+        <input type="number" min="0" class="inp" style="width:110px;font-size:12px;padding:4px 8px;text-align:right"
+          value="${mrpManual||''}" placeholder="0" data-inv-mrpmanual="${o.id}">
+      </td>
+      <td style="text-align:right">
+        <input type="number" min="0" class="inp" style="width:110px;font-size:12px;padding:4px 8px;text-align:right"
+          value="${svcManual||''}" placeholder="0" data-inv-svcmanual="${o.id}">
+      </td>
+      <td style="text-align:right">
+        <input type="number" min="0" class="inp" style="width:110px;font-size:12px;padding:4px 8px;text-align:right"
+          value="${grossManual||''}" placeholder="MRP + Svc" data-inv-grossmanual="${o.id}">
+      </td>
+      <td>
+        <button class="btn btn-primary btn-sm" onclick="saveInvEventRow('${o.id}')">Save</button>
+      </td>
+    </tr>`;
+  };
+
+  // Doolally, Effingut and The Club are one event each: a single clickable line with their orders' amounts added up
+  const clubbed = new Set(['Doolally','Effingut','The Club']);
+  const rowsOut = [], done = new Set();
+  periodOrders.forEach(o => {
+    const n = invEventName(o);
+    if (!clubbed.has(n)) { rowsOut.push(orderRow(o, false)); return; }
+    if (done.has(n)) return;
+    done.add(n);
+    const grp = periodOrders.filter(x => invEventName(x) === n);
+    let m = 0, sv = 0, L = 0, gr = 0;
+    grp.forEach(x => { const eb = invEventBill(x); m += eb.mrp; sv += eb.svc; L += (eventLitres(x)||0); gr += invEventRev(x); });
+    const open = !!invEventsOpen[n];
+    const dates = grp.map(x=>x.deliveryDate).sort();
+    rowsOut.push(`<tr style="cursor:pointer" onclick="invEventsOpen['${n}']=!invEventsOpen['${n}'];_renderPage()">
+      <td><div style="font-weight:600"><span style="display:inline-block;width:16px;color:var(--muted)">${open?'▼':'▶'}</span>${n}</div>
+        <div style="font-size:11px;color:var(--muted);margin-top:2px;padding-left:16px">${grp.length} ${n==='The Club'?'orders':'outlets'} · ${fmtDate(dates[0])}${dates[0]!==dates[dates.length-1]?' – '+fmtDate(dates[dates.length-1]):''}</div></td>
+      <td style="text-align:right;font-family:monospace;font-size:13px;font-weight:700">${L.toLocaleString('en-IN',{maximumFractionDigits:1})}L</td>
+      <td style="text-align:right;font-family:monospace;font-size:13px;font-weight:700">₹${fmt2(m)}</td>
+      <td style="text-align:right;font-family:monospace;font-size:13px;font-weight:700">₹${fmt2(sv)}</td>
+      <td style="text-align:right;font-family:monospace;font-size:13px;font-weight:700">₹${fmt2(gr)}</td>
+      <td></td></tr>` + (open ? grp.map(x=>orderRow(x, true)).join('') : ''));
+  });
+  const rows = rowsOut.join('');
+
+  let totalMrp = 0, totalSvc = 0, totalRev = 0;
+  periodOrders.forEach(o => {
+    const eb = invEventBill(o);
+    totalMrp += eb.mrp;
+    totalSvc += eb.svc;
+    totalRev += invEventRev(o);
+  });
+
+  const periodLabel = invView === 'week' ? weekLabel : monthLabel;
+  const totalLitresSold = periodOrders.reduce((s,o)=>s+(eventLitres(o)||0),0);
+
+  return `
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:16px;flex-wrap:wrap">
+      ${periodNav}
+      <div style="margin-left:auto;display:flex;align-items:center;gap:12px">
+        ${viewToggle}
+      </div>
+    </div>
+    ${entityTabBar}
+    <div style="font-size:12px;color:var(--muted);margin:-8px 0 14px">MRP & Service per event (typed amounts override the order's normal billing). Gross Revenue, if entered, is the revenue counted — before commission</div>
+    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:20px;max-width:100%">
+      <div class="card" style="padding:16px;text-align:center">
+        <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">MRP Total</div>
+        <div style="font-size:20px;font-weight:700">₹${fmt2(totalMrp)}</div>
+      </div>
+      <div class="card" style="padding:16px;text-align:center">
+        <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">Service Total</div>
+        <div style="font-size:20px;font-weight:700">₹${fmt2(totalSvc)}</div>
+      </div>
+      <div class="card" style="padding:16px;text-align:center">
+        <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">Total Revenue</div>
+        <div style="font-size:20px;font-weight:700">₹${fmt2(totalRev)}</div>
+      </div>
+      ${invLitresCard(totalLitresSold)}
+    </div>
+    <div class="card" style="padding:0">
+      <div class="tbl-wrap">
+        <table class="tbl">
+          <thead><tr>
+            <th>Event / Order</th>
+            <th style="text-align:right">Litres Sold</th>
+            <th style="text-align:right">MRP Amount</th>
+            <th style="text-align:right">Service Amount</th>
+            <th style="text-align:right">Gross Revenue</th>
+            <th></th>
+          </tr></thead>
+          <tbody>${rows || `<tr><td colspan="6" class="empty">No event orders for this ${invView}</td></tr>`}</tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+function saveInvEventRow(orderId) {
+  const mrpInp = document.querySelector(`input[data-inv-mrpmanual="${orderId}"]`);
+  const svcInp = document.querySelector(`input[data-inv-svcmanual="${orderId}"]`);
+  const grossInp = document.querySelector(`input[data-inv-grossmanual="${orderId}"]`);
+  if (!invData[orderId]) invData[orderId] = {};
+  if (grossInp) invData[orderId].grossManual = Number(grossInp.value)||0;
+  if (mrpInp) invData[orderId].mrpManual = Number(mrpInp.value)||0;
+  if (svcInp) invData[orderId].svcManual = Number(svcInp.value)||0;
+  saveInvData();
+  _renderPage();
+}
+
+function renderInvPerBar(weekLabel, weekOpts, isCurrentWeek, activeOrders, entityTabBar, viewToggle, periodNav, monthLabel, isCurrentMonth) {
+  const now = new Date();
+
+  // Summary totals
+  let grandMRP = 0, grandSvc = 0;
+  activeOrders.forEach(o => {
+    const hist = HISTORICAL_INV_DATA[o.id];
+    const inv = invData[o.id]||{};
+    if (hist) {
+      grandMRP += (hist.mrpAmount||0) - (Number(inv.mrpDiscount)||0);
+      grandSvc += (hist.svcAmount||0) - (Number(inv.svcDiscount)||0);
+    } else {
+      const b = bars.find(x=>x.id===o.barId)||{};
+      const rc = rateCard[b.id]||{};
+      const totalLitres = (o.items||[]).reduce((s,i)=>s+(i.qty*i.size),0);
+      grandMRP += Math.ceil(MRP_PER_LITRE*1.02*totalLitres) - (Number(inv.mrpDiscount)||0);
+      let svcGross=0;
+      (o.items||[]).forEach(item=>{ const r=(rc[item.beer]||{}); if(r.rate) svcGross+=(Number(r.rate)-MRP_PER_LITRE)*item.qty*item.size; });
+      grandSvc += svcGross - (Number(inv.svcDiscount)||0);
+    }
+  });
+
+  const barCards = Object.entries((() => {
+    const m = {};
+    activeOrders.forEach(o => { if(!m[o.barId]) m[o.barId]=[]; m[o.barId].push(o); });
+    return m;
+  })())
+    .sort(([,a],[,b]) => {
+      // Highest total revenue (MRP + Service) first; ties fall back to bar name
+      const rev = arr => arr.reduce((t,o)=>{ const bl = invOrderBill(o); return t + bl.mrp + bl.svc; }, 0);
+      const d = rev(b) - rev(a);
+      if (d) return d;
+      const bA = bars.find(x=>x.id==a[0].barId)||{barName:''};
+      const bB = bars.find(x=>x.id==b[0].barId)||{barName:''};
+      return bA.barName.localeCompare(bB.barName);
+    })
+    .map(([barId, bOrders]) => {
+      const b = bars.find(x=>x.id==barId)||{barName:'Unknown',area:''};
+      const rc = rateCard[b.id]||{};
+      const isOpen = invPerBarExpanded === String(barId);
+
+      // Bar-level totals
+      let barMRP=0, barSvc=0, barKegs=0;
+      bOrders.forEach(o => {
+        const hist = HISTORICAL_INV_DATA[o.id];
+        const inv = invData[o.id]||{};
+        if (hist) {
+          barMRP += (hist.mrpAmount||0) - (Number(inv.mrpDiscount)||0);
+          barSvc += (hist.svcAmount||0) - (Number(inv.svcDiscount)||0);
+        } else {
+          const totalLitres=(o.items||[]).reduce((s,i)=>s+(i.qty*i.size),0);
+          const mrpGross=Math.ceil(MRP_PER_LITRE*1.02*totalLitres);
+          barMRP += mrpGross-(Number(inv.mrpDiscount)||0);
+          let svcGross=0;
+          (o.items||[]).forEach(item=>{ const r=(rc[item.beer]||{}); if(r.rate) svcGross+=(Number(r.rate)-MRP_PER_LITRE)*item.qty*item.size; });
+          barSvc += svcGross-(Number(inv.svcDiscount)||0);
+        }
+        barKegs += (o.items||[]).reduce((s,i)=>s+i.qty,0);
+      });
+
+      // Group by delivery date
+      const dateMap = {};
+      bOrders.forEach(o => {
+        if (!dateMap[o.deliveryDate]) dateMap[o.deliveryDate] = [];
+        dateMap[o.deliveryDate].push(o);
+      });
+
+      const dateBlocks = Object.entries(dateMap).sort(([a],[b])=>a.localeCompare(b)).map(([date, dOrders]) => {
+        const dateRows = dOrders.map(o => {
+          const inv = invData[o.id]||{};
+          const hist = HISTORICAL_INV_DATA[o.id];
+          const totalLitres=(o.items||[]).reduce((s,i)=>s+(i.qty*i.size),0);
+          let mrpGross, mrpFinal, svcGross, svcFinal;
+          if (hist) {
+            mrpGross = hist.mrpAmount||0;
+            svcGross = hist.svcAmount||0;
+            mrpFinal = mrpGross - (Number(inv.mrpDiscount)||0);
+            svcFinal = svcGross - (Number(inv.svcDiscount)||0);
+          } else {
+            mrpGross = Math.ceil(MRP_PER_LITRE*1.02*totalLitres);
+            const mrpDisc = Number(inv.mrpDiscount)||0;
+            mrpFinal = mrpGross - mrpDisc;
+            svcGross = 0;
+            (o.items||[]).forEach(item=>{ const r=(rc[item.beer]||{}); if(r.rate) svcGross+=(Number(r.rate)-MRP_PER_LITRE)*item.qty*item.size; });
+            svcFinal = svcGross - (Number(inv.svcDiscount)||0);
+          }
+          const mrpDisc = Number(inv.mrpDiscount)||0;
+          const svcDisc = Number(inv.svcDiscount)||0;
+          const itemStr=(o.items||[]).map(i=>`${i.qty}×${i.size}L ${i.beer}`).join(', ');
+          return `<tr>
+            <td style="font-size:12px;color:var(--muted)">${itemStr}</td>
+            <td style="font-family:monospace;font-size:12px;text-align:right">${totalLitres}L</td>
+            <td style="font-family:monospace;font-size:12px;text-align:right">₹${mrpGross.toLocaleString('en-IN')}</td>
+            <td style="text-align:right"><input type="number" min="0" class="inp" style="width:80px;font-size:11px;padding:3px 6px;text-align:right" value="${mrpDisc||''}" placeholder="0" data-inv-mrpdisc="${o.id}"></td>
+            <td style="font-family:monospace;font-size:12px;font-weight:600;text-align:right">₹${mrpFinal.toLocaleString('en-IN')}</td>
+            <td style="font-family:monospace;font-size:12px;text-align:right">${svcGross>0?'₹'+svcGross.toLocaleString('en-IN'):'—'}</td>
+            <td style="text-align:right"><input type="number" min="0" class="inp" style="width:80px;font-size:11px;padding:3px 6px;text-align:right" value="${svcDisc||''}" placeholder="0" data-inv-svcdisc="${o.id}"></td>
+            <td style="font-family:monospace;font-size:12px;font-weight:600;text-align:right">${svcFinal>0?'₹'+svcFinal.toLocaleString('en-IN'):'—'}</td>
+            <td><button class="btn btn-primary btn-sm" onclick="saveInvRow('${o.id}')">Save</button></td>
+          </tr>`;
+        }).join('');
+
+        return `<div style="margin-bottom:14px">
+          <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:1.5px;color:var(--muted);margin-bottom:8px;padding:6px 0;border-bottom:1px solid var(--border)">${fmtDate(date)}</div>
+          <div class="tbl-wrap">
+            <table class="tbl" style="font-size:12px">
+              <thead><tr>
+                <th>Items</th><th style="text-align:right">Volume</th>
+                <th style="text-align:right">MRP Amt</th><th style="text-align:right">MRP Disc</th><th style="text-align:right">Final MRP</th>
+                <th style="text-align:right">Svc Amt</th><th style="text-align:right">Svc Disc</th><th style="text-align:right">Final Svc</th>
+                <th></th>
+              </tr></thead>
+              <tbody>${dateRows}</tbody>
+            </table>
+          </div>
+        </div>`;
+      }).join('');
+
+      return `<div style="border:1px solid var(--border);border-radius:10px;margin-bottom:10px;overflow:hidden">
+        <div style="display:flex;align-items:center;gap:14px;padding:14px 18px;cursor:pointer"
+          onclick="invPerBarExpanded=invPerBarExpanded==='${barId}'?null:'${barId}';_renderPage()">
+          <div style="flex:1">
+            <div style="font-weight:600;font-size:14px">${b.barName}</div>
+            <div style="font-size:11px;color:var(--muted);margin-top:2px">${b.area} · ${barKegs} keg${barKegs!==1?'s':''}</div>
+          </div>
+          <div style="display:flex;gap:20px;text-align:right;flex-wrap:wrap">
+            <div><div style="font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:1px">MRP</div>
+              <div style="font-family:monospace;font-size:13px;font-weight:600">₹${barMRP.toLocaleString('en-IN')}</div></div>
+            <div><div style="font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:1px">Service</div>
+              <div style="font-family:monospace;font-size:13px;font-weight:600">${barSvc>0?'₹'+barSvc.toLocaleString('en-IN'):'—'}</div></div>
+            <div><div style="font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:1px">Total</div>
+              <div style="font-family:monospace;font-size:13px;font-weight:700">₹${(barMRP+barSvc).toLocaleString('en-IN')}</div></div>
+          </div>
+          <div style="font-size:16px;color:var(--muted)">${isOpen?'▲':'▼'}</div>
+        </div>
+        ${isOpen ? `<div style="padding:0 18px 18px;border-top:1px solid var(--border)">${dateBlocks}</div>` : ''}
+      </div>`;
+    }).join('') || `<div class="empty">No orders for this period</div>`;
+
+  return `
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:16px;flex-wrap:wrap">
+      ${periodNav}
+      <div style="margin-left:auto">${viewToggle}</div>
+    </div>
+    ${entityTabBar}
+    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:20px;max-width:100%">
+      <div class="card" style="padding:14px;text-align:center">
+        <div style="font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:4px">Total MRP</div>
+        <div style="font-size:18px;font-weight:700">₹${grandMRP.toLocaleString('en-IN')}</div>
+      </div>
+      <div class="card" style="padding:14px;text-align:center">
+        <div style="font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:4px">Total Service</div>
+        <div style="font-size:18px;font-weight:700">₹${grandSvc.toLocaleString('en-IN')}</div>
+      </div>
+      <div class="card" style="padding:14px;text-align:center">
+        <div style="font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:4px">Total Revenue</div>
+        <div style="font-size:18px;font-weight:700">₹${(grandMRP+grandSvc).toLocaleString('en-IN')}</div>
+      </div>
+      ${invLitresCard(activeOrders.reduce((s,o)=>s+invLitresSold(o),0), true)}
+    </div>
+    ${barCards}`;
+}
+
+// Billable amounts (MRP + Service) for one order — same figures as the Invoicing tabs.
+// Litres actually sold/shipped for one order — same rule as the Dashboard and Total Revenue tab:
+// historical orders = qty × actual (or nominal) keg volume; live orders = litres filled into assigned kegs.
+function invLitresSold(o) {
+  if (!o) return 0;
+  if (o.source === 'historical') return (o.items||[]).reduce((s,i)=>s+(Number(i.qty)||0)*(Number(i.actualVol||i.size)||0),0);
+  return (o.assignedKegs||[]).reduce((s,ak)=>s+(ak.fills||[]).reduce((s2,f)=>s2+(Number(f.litres)||0),0),0);
+}
+const invLitresCard = (L, small, title) => `<div class="card" style="padding:${small?'14px':'16px'};text-align:center">
+        <div style="font-size:${small?'10px':'11px'};color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:${small?'4px':'6px'}">${title||'Total Litres Sold'}</div>
+        <div style="font-size:${small?'18px':'20px'};font-weight:700">${L.toLocaleString('en-IN',{maximumFractionDigits:1})} L</div></div>`;
+// Litres actually sold at a store (actual sale + FOC), typed per month: Patel keys are 'YYYY-MM', BW Khar keys 'bw:YYYY-MM',
+// stored as {ls: litres sold, lf: litres FOC / wastage} in patelMonthlyService.
+function invSoldCard(keys) {
+  let ls = 0, lf = 0, any = false;
+  keys.forEach(k => { const v = patelMonthlyService[k]||{}; ls += Number(v.ls)||0; lf += Number(v.lf)||0; if (v.ls!==undefined || v.lf!==undefined) any = true; });
+  const f = n => n.toLocaleString('en-IN',{maximumFractionDigits:1});
+  return `<div class="card" style="padding:16px;text-align:center">
+        <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">Litres Sold (sale + FOC)</div>
+        <div style="font-size:20px;font-weight:700">${any ? f(ls+lf)+' L' : '—'}</div>
+        ${any ? `<div style="font-size:11px;color:var(--muted);margin-top:4px">sale ${f(ls)} L · FOC ${f(lf)} L</div>` : `<div style="font-size:11px;color:var(--muted);margin-top:4px">not entered</div>`}</div>`;
+}
+function invSoldEntry(key, label) {
+  const v = patelMonthlyService[key]||{};
+  return `<div class="card" style="margin-bottom:20px"><div class="section-title">Litres sold in ${label} — from the Patel / BW Khar sheets (editable to correct)</div>
+    <div class="grid2" style="gap:16px">
+      <div><label class="lbl">Actual sale (L)</label><div style="display:flex;gap:8px;align-items:center">
+        <input type="number" min="0" step="0.5" class="inp" style="width:140px" placeholder="0" value="${v.ls||''}" data-patel-ls="${key}">
+        <button class="btn btn-primary btn-sm" onclick="savePatelHalf('${key}','ls',this)">Save</button></div></div>
+      <div><label class="lbl">FOC / wastage (L)</label><div style="display:flex;gap:8px;align-items:center">
+        <input type="number" min="0" step="0.5" class="inp" style="width:140px" placeholder="0" value="${v.lf||''}" data-patel-lf="${key}">
+        <button class="btn btn-primary btn-sm" onclick="savePatelHalf('${key}','lf',this)">Save</button></div></div>
+    </div></div>`;
+}
+function invOrderBill(o) {
+  const hist = HISTORICAL_INV_DATA[o.id];
+  const inv = invData[o.id]||{};
+  if (hist) return { mrp:(hist.mrpAmount||0)-(Number(inv.mrpDiscount)||0), svc:(hist.svcAmount||0)-(Number(inv.svcDiscount)||0) };
+  const rc = rateCard[o.barId]||{};
+  const L = (o.items||[]).reduce((s,i)=>s+(i.qty*i.size),0);
+  let g = 0;
+  (o.items||[]).forEach(item=>{ const r=(rc[item.beer]||{}); if(r.rate) g += (Number(r.rate)-MRP_PER_LITRE)*item.qty*item.size; });
+  return { mrp: Math.ceil(MRP_PER_LITRE*1.02*L)-(Number(inv.mrpDiscount)||0), svc: parseFloat((g-(Number(inv.svcDiscount)||0)).toFixed(2)) };
+}
+// Events in Invoicing: the Events bar (isEvent) plus outlets that were really events — "Event …" bars, every
+// Doolally / Effingut outlet, Big Little, Dive, Loco Otro. Returns the event's name, or null for a normal bar.
+function invEventName(o) {
+  const b = bars.find(x=>x.id===o.barId) || {};
+  if (b.isEvent) return (o.eventName||'').trim() || 'Unnamed Event';
+  const nm = (b.barName||'').trim();
+  const m = /^event\s+(.+)$/i.exec(nm);
+  if (m) return m[1].trim();
+  if (/^doolally\b/i.test(nm)) return 'Doolally';
+  if (/^effingut\b/i.test(nm)) return 'Effingut';
+  if (/^(big little|dive|loco otro)$/i.test(nm)) return nm;
+  return null;
+}
+// Event amounts: typed MRP / Service if any were saved for the order, otherwise the order's normal billable
+// amount (historical figures or rate card, less discounts).
+function invEventBill(o) {
+  const inv = invData[o.id]||{};
+  if (inv.mrpManual !== undefined || inv.svcManual !== undefined) return { mrp:Number(inv.mrpManual)||0, svc:Number(inv.svcManual)||0 };
+  return invOrderBill(o);
+}
+// Event revenue: the gross collected (typed per order, before commission) when entered, otherwise MRP + Service.
+function invEventRev(o) {
+  const g = Number((invData[o.id]||{}).grossManual)||0;
+  if (g > 0) return g;
+  const eb = invEventBill(o);
+  return eb.mrp + eb.svc;
+}
+// BW Khar: gross collected (the sheet's Bill Amount) is kept per month, key "bw:YYYY-MM" -> {g} in patelMonthlyService.
+function bwMonthKeys(fStart, selDate) {
+  if (invView === 'fy') return Array.from({length:12},(_,m)=>{ const d=new Date(fStart.getFullYear(),3+m,1); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`; });
+  if (invView === 'month') return [`${selDate.getFullYear()}-${String(selDate.getMonth()+1).padStart(2,'0')}`];
+  return [];
+}
+function bwGrossOf(mk) { const v = patelMonthlyService['bw:'+mk]||{}; return Number(v.g)||0; }
+const isBwKhar = b => /^bw khar\b/i.test(((b&&b.barName)||'').trim());
+
+function saveInvRow(orderId) {
+  const mrpInp = document.querySelector(`input[data-inv-mrpdisc="${orderId}"]`);
+  const svcInp = document.querySelector(`input[data-inv-svcdisc="${orderId}"]`);
+  if (!invData[orderId]) invData[orderId] = {};
+  if (mrpInp) invData[orderId].mrpDiscount = Number(mrpInp.value)||0;
+  if (svcInp) invData[orderId].svcDiscount = Number(svcInp.value)||0;
+  saveInvData();
+  _renderPage();
+}
+
+// ── Bar Registry ──────────────────────────────────────────────────────────
+let barsSearch = '';
+let showAddBar = false;
+let showInactive = false;
+let newBar = {barName:'',entity:'',area:'',city:'',licNo:'',licType:'FL3'};
+let selectedBars = new Set();
+let editBarId = null;
+let editBarData = {};
+
+// ── Bar cities ───────────────────────────────────────────────────────────
+// Every bar belongs to a city (Mumbai, Pune, Thane, Navi Mumbai for now). Existing
+// bars without one are assigned once from this list (anything not listed = Mumbai);
+// new bars get the city autofilled from the Area, based on bars already entered.
+const BAR_CITY_SEED = {
+  69:'Pune', 72:'Pune', 59:'Pune', 56:'Pune', 64:'Pune', 38:'Pune', 48:'Pune', 53:'Pune', 71:'Pune', 73:'Pune', 82:'Pune',
+  54:'Navi Mumbai', 57:'Navi Mumbai',
+  39:'Thane', 52:'Thane', 33:'Thane', 25:'Thane', 34:'Thane', 36:'Thane', 45:'Thane', 83:'Thane'
+};
 const _normArea = a => (a||'').trim().toLowerCase();
 function cityForArea(area, excludeId) {
   const key = _normArea(area);
