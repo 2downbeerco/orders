@@ -1188,7 +1188,7 @@ function lsBarStatus(bar) {
   const due = last ? lsAddDays(last, LS_CYCLE_DAYS) : null;
   const late = due ? lsDays(due, lsToday()) : 0;          // days past the due date (0 or less = still on time)
   const pending = !last || late > 0;
-  return { last, due, late, pending, key: pending ? 'pending' : 'serviced', scheduled: sched[0] || null, booked: booked[0] || null, bookedN: booked.length,
+  return { last, due, late, pending, key: pending ? 'pending' : 'serviced', scheduled: sched[0] || null, booked: booked[0] || null, bookedN: booked.length, bookedAll: booked,
     order: !last ? -1e6 : -late };                         // never serviced first, then most overdue, then soonest due
 }
 
@@ -1224,10 +1224,11 @@ function lsScheduleHtml() {
     if (s.due) {
       dueCell = lsFmt(s.due) + (s.late > 0 ? `<div style="font-size:11px;color:${LS_RED}">${s.late} day${s.late === 1 ? '' : 's'} overdue</div>` : '');
     } else dueCell = '<span style="color:var(--muted)">Service now</span>';
-    if (s.booked) {
-      const after = s.due && lsIsCleaning(s.booked) && lsDays(s.due, s.booked.date) > 0;
-      dueCell += `<div style="font-size:11px;font-weight:600;color:${after ? LS_RED : LS_BLUE}">Booked ${lsFmt(s.booked.date)} · ${lsEsc(lsWorkShort(s.booked))}${s.bookedN > 1 ? ' +' + (s.bookedN - 1) + ' more' : ''}${after ? ' — after due date' : ''}</div>`;
-    }
+    // every booked visit is listed and can be clicked to edit
+    (s.bookedAll || []).forEach(bv => {
+      const after = s.due && lsIsCleaning(bv) && lsDays(s.due, bv.date) > 0;
+      dueCell += `<div style="font-size:11px;font-weight:600;color:${after ? LS_RED : LS_BLUE};cursor:pointer" title="Click to edit this visit" onclick="lsOpenVisit('${b.id}', '${bv.id}', '', '')">Booked ${lsFmt(bv.date)} · ${lsEsc(lsWorkShort(bv))}${after ? ' — after due date' : ''} ✎</div>`;
+    });
     return `
     <tr${s.booked ? ' style="background:rgba(59,130,246,.07)"' : ''}>
       <td><div style="font-weight:600">${lsEsc(b.barName)}${b.inactive ? ' <span style="color:var(--muted);font-weight:400;font-size:12px">(inactive)</span>' : ''}</div><div style="font-size:12px;color:var(--muted)">${lsEsc(b.area || '')}</div></td>
@@ -1235,6 +1236,7 @@ function lsScheduleHtml() {
       <td>${dueCell}</td>
       <td>${s.pending ? lsChip('Pending', LS_RED) : lsChip('Serviced', LS_GREEN)}</td>
       <td style="white-space:nowrap">
+        ${s.booked ? `<button class="btn btn-ghost btn-sm" onclick="lsOpenVisit('${b.id}', '${s.booked.id}', '', '')">Edit visit</button>` : ''}
         <button class="btn btn-primary btn-sm" onclick="lsOpenVisit('${b.id}', '', '', 'done')">Mark done</button>
         <button class="btn btn-ghost btn-sm" onclick="lsVisitBar='${b.id}';lsVisitFilter='all';lsView='visits';renderPage()">History</button>
       </td>
