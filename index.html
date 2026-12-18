@@ -1109,7 +1109,6 @@ function _filterRows(containerId, query) {
 // ── Line Service ───────────────────────────────────────────────────────────
 // Third-party line cleaning / servicing visits to bars and stores, plus complaints raised by them
 // (CO2 leakage, frothing, ...). Stored one row per record in the table line_service:
-//   cfg:<barId>  { type:'cfg',   barId, intervalDays }                       ops-chosen repeat interval
 //   visit:<id>   { type:'visit', barId, date, status, by, lines, notes, complaintId }
 //   cmp:<id>     { type:'cmp',   barId, raised, category, priority, reporter, description, status, ... , log:[] }
 let lineService = [];
@@ -1117,9 +1116,10 @@ try { lineService = JSON.parse(localStorage.getItem('2down_line_service') || '[]
 let lsView = 'schedule', lsSearch = '', lsFilter = 'all', lsShowInactive = false;
 let lsCmpFilter = 'open', lsCmpSearch = '';
 let lsVisitFilter = 'all', lsVisitBar = '';
+let lsOvMode = 'week', lsOvOffset = 0;
 
 const LS_CATEGORIES = ['CO2 leakage', 'Beer frothing', 'Low gas pressure', 'Line leak', 'Flat beer', 'Off taste / dirty lines', 'Keg coupler issue', 'Tap / faucet issue', 'Other'];
-const LS_INTERVALS = [14, 21, 30, 45, 60, 90];
+const LS_CYCLE_DAYS = 30;   // every bar and store must be serviced at least this often
 const LS_RED = '#DC2626', LS_ORANGE = '#D4821A', LS_GREEN = '#16A34A', LS_BLUE = '#2563EB', LS_GREY = '#7A8394';
 
 const lsEsc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1129,7 +1129,6 @@ function lsAddDays(s, n) { const [y, m, d] = s.split('-').map(Number); return ne
 function lsUser() { try { return (JSON.parse(localStorage.getItem('2down_session')) || {}).email || ''; } catch (_) { return ''; } }
 const lsVisits = () => lineService.filter(r => r && r.type === 'visit');
 const lsComplaints = () => lineService.filter(r => r && r.type === 'cmp');
-const lsCfg = barId => lineService.find(r => r && r.type === 'cfg' && String(r.barId) === String(barId)) || null;
 function lsBarName(id) { const b = bars.find(x => String(x.id) === String(id)); return b ? b.barName : 'Bar ' + id; }
 function lsBars(includeInactive) {
   return bars.filter(b => !b.isEvent && !/^event\b/i.test(b.barName || '') && (includeInactive || !b.inactive))
@@ -1169,46 +1168,31 @@ async function lsRefresh() {
   } catch (_) {}
 }
 
-// Where a bar stands: last done visit, next due (a scheduled visit wins over the repeat interval)
+// Where a bar stands. Every bar must be serviced at least once every LS_CYCLE_DAYS days:
+// due = last serviced + 30 days. Serviced = last visit is within that window; Pending = past due or never serviced.
 function lsBarStatus(bar) {
-  const cfg = lsCfg(bar.id), interval = cfg ? Number(cfg.intervalDays) || 0 : 0;
   const vs = lsVisits().filter(v => String(v.barId) === String(bar.id));
   const done = vs.filter(v => v.status === 'done').sort((a, b) => b.date.localeCompare(a.date));
   const sched = vs.filter(v => v.status === 'scheduled').sort((a, b) => a.date.localeCompare(b.date));
   const last = done[0] ? done[0].date : null;
-  let next = null;
-  if (sched[0]) next = sched[0].date; else if (interval && last) next = lsAddDays(last, interval);
-  const t = lsToday();
-  let key = 'none', label = last ? 'Not scheduled' : 'Never serviced', color = LS_GREY, order = 9e6;
-  if (next) {
-    const d = lsDays(t, next); order = d;
-    if (d < 0) { key = 'overdue'; label = 'Overdue ' + (-d) + 'd'; color = LS_RED; }
-    else if (d <= 7) { key = 'soon'; label = d === 0 ? 'Due today' : 'Due in ' + d + 'd'; color = LS_ORANGE; }
-    else { key = 'ok'; label = 'Due in ' + d + 'd'; color = LS_GREEN; }
-  } else if (interval && !last) { key = 'soon'; label = 'Needs first visit'; color = LS_ORANGE; order = 0; }
-  return { key, label, color, order, last, next, interval, scheduled: sched[0] || null };
+  const due = last ? lsAddDays(last, LS_CYCLE_DAYS) : null;
+  const late = due ? lsDays(due, lsToday()) : 0;          // days past the due date (0 or less = still on time)
+  const pending = !last || late > 0;
+  return { last, due, late, pending, key: pending ? 'pending' : 'serviced', scheduled: sched[0] || null,
+    order: !last ? -1e6 : -late };                         // never serviced first, then most overdue, then soonest due
 }
 
 function pageLineService() {
-  const t = lsToday();
-  const rows = lsBars(true).map(b => ({ b, s: lsBarStatus(b) }));
-  const overdue = rows.filter(r => !r.b.inactive && r.s.key === 'overdue').length;
-  const soon = rows.filter(r => !r.b.inactive && r.s.key === 'soon').length;
-  const openCmp = lsComplaints().filter(c => c.status !== 'resolved').length;
-  const done30 = lsVisits().filter(v => v.status === 'done' && lsDays(v.date, t) <= 30 && lsDays(v.date, t) >= 0).length;
-  const card = (label, val, color) => `<div class="card" style="padding:16px;text-align:center;margin-bottom:0"><div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">${label}</div><div style="font-size:24px;font-weight:800;color:${color}">${val}</div></div>`;
   const tab = (id, label) => `<button class="btn ${lsView === id ? 'btn-primary' : 'btn-ghost'} btn-sm" onclick="lsView='${id}';renderPage()">${label}</button>`;
+  const openCmp = lsComplaints().filter(c => c.status !== 'resolved').length;
   let body = '';
-  if (lsView === 'schedule') body = lsScheduleHtml(rows);
+  if (lsView === 'schedule') body = lsScheduleHtml();
+  else if (lsView === 'overview') body = lsOverviewHtml();
   else if (lsView === 'complaints') body = lsComplaintsHtml();
   else body = lsVisitLogHtml();
   return `
-    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:20px">
-      ${card('Overdue', overdue, overdue ? LS_RED : 'var(--text)')}${card('Due in 7 days', soon, soon ? LS_ORANGE : 'var(--text)')}
-      ${card('Open complaints', openCmp, openCmp ? LS_RED : 'var(--text)')}${card('Visits done (30 days)', done30, 'var(--text)')}
-    </div>
     <div style="display:flex;gap:8px;align-items:center;margin-bottom:16px;flex-wrap:wrap">
-      ${tab('schedule', 'Schedule')}${tab('complaints', 'Complaints' + (openCmp ? ' (' + openCmp + ')' : ''))}${tab('visits', 'Visit log')}
+      ${tab('schedule', 'Schedule')}${tab('overview', 'Overview')}${tab('complaints', 'Complaints' + (openCmp ? ' (' + openCmp + ')' : ''))}${tab('visits', 'Visit log')}
       <div style="margin-left:auto;display:flex;gap:8px">
         <button class="btn btn-ghost btn-sm" onclick="lsOpenVisit('', '', '', 'schedule')">+ Schedule visit</button>
         <button class="btn btn-primary btn-sm" onclick="lsOpenComplaint('')">+ New complaint</button>
@@ -1217,46 +1201,106 @@ function pageLineService() {
     ${body}`;
 }
 
-function lsScheduleHtml(all) {
+function lsScheduleHtml() {
   const q = lsSearch.toLowerCase();
-  let rows = all.filter(r => (lsShowInactive || !r.b.inactive) && (!q || (r.b.barName + ' ' + (r.b.area || '')).toLowerCase().includes(q)));
-  const counts = { all: rows.length, overdue: 0, soon: 0, ok: 0, none: 0 };
+  let rows = lsBars(lsShowInactive).map(b => ({ b, s: lsBarStatus(b) }))
+    .filter(r => !q || (r.b.barName + ' ' + (r.b.area || '')).toLowerCase().includes(q));
+  const counts = { all: rows.length, pending: 0, serviced: 0 };
   rows.forEach(r => counts[r.s.key]++);
   if (lsFilter !== 'all') rows = rows.filter(r => r.s.key === lsFilter);
   rows.sort((a, b) => a.s.order - b.s.order || a.b.barName.localeCompare(b.b.barName));
   const chip = (id, label) => `<button class="btn ${lsFilter === id ? 'btn-primary' : 'btn-ghost'} btn-sm" onclick="lsFilter='${id}';renderPage()">${label} (${counts[id]})</button>`;
-  const opts = cur => ['<option value="">No repeat</option>'].concat((LS_INTERVALS.includes(cur) || !cur ? LS_INTERVALS : LS_INTERVALS.concat([cur]).sort((a, b) => a - b))
-    .map(n => `<option value="${n}" ${n === cur ? 'selected' : ''}>Every ${n} days</option>`)).join('');
-  const trs = rows.map(({ b, s }) => `
-    <tr data-search="${lsEsc(b.barName + ' ' + (b.area || ''))}">
+  const trs = rows.map(({ b, s }) => {
+    let dueCell = '—';
+    if (s.due) {
+      dueCell = lsFmt(s.due) + (s.late > 0 ? `<div style="font-size:11px;color:${LS_RED}">${s.late} day${s.late === 1 ? '' : 's'} overdue</div>` : '');
+    } else dueCell = '<span style="color:var(--muted)">Service now</span>';
+    if (s.scheduled) {
+      const after = s.due && lsDays(s.due, s.scheduled.date) > 0;
+      dueCell += `<div style="font-size:11px;color:${after ? LS_RED : 'var(--muted)'}">Booked ${lsFmt(s.scheduled.date)}${after ? ' — after due date' : ''}</div>`;
+    }
+    return `
+    <tr>
       <td><div style="font-weight:600">${lsEsc(b.barName)}${b.inactive ? ' <span style="color:var(--muted);font-weight:400;font-size:12px">(inactive)</span>' : ''}</div><div style="font-size:12px;color:var(--muted)">${lsEsc(b.area || '')}</div></td>
-      <td><select class="inp" style="padding:6px 8px;font-size:13px;width:140px" onchange="lsSetInterval('${b.id}', this.value)">${opts(s.interval)}</select></td>
-      <td>${lsFmt(s.last)}</td>
-      <td>${s.next ? lsFmt(s.next) + (s.scheduled ? ' <span style="font-size:11px;color:var(--muted)">(booked)</span>' : '') : '—'}</td>
-      <td>${lsChip(s.label, s.color)}</td>
+      <td>${s.last ? lsFmt(s.last) : '<span style="color:var(--muted)">Never</span>'}</td>
+      <td>${dueCell}</td>
+      <td>${s.pending ? lsChip('Pending', LS_RED) : lsChip('Serviced', LS_GREEN)}</td>
       <td style="white-space:nowrap">
         <button class="btn btn-ghost btn-sm" onclick="lsOpenVisit('${b.id}', '', '', 'schedule')">Schedule</button>
         <button class="btn btn-primary btn-sm" onclick="lsOpenVisit('${b.id}', '', '', 'done')">Mark done</button>
         <button class="btn btn-ghost btn-sm" onclick="lsVisitBar='${b.id}';lsVisitFilter='all';lsView='visits';renderPage()">History</button>
       </td>
-    </tr>`).join('');
+    </tr>`;
+  }).join('');
   return `
     <div style="display:flex;gap:8px;align-items:center;margin-bottom:14px;flex-wrap:wrap">
       <input class="inp" style="width:240px" placeholder="Search bar or store…" value="${lsEsc(lsSearch)}" oninput="lsSearch=this.value;renderPage();var e=document.getElementById('ls-search');if(e){e.focus();e.setSelectionRange(e.value.length,e.value.length)}" id="ls-search">
-      ${chip('all', 'All')}${chip('overdue', 'Overdue')}${chip('soon', 'Due soon')}${chip('ok', 'On track')}${chip('none', 'Not scheduled')}
+      ${chip('all', 'All')}${chip('pending', 'Pending')}${chip('serviced', 'Serviced')}
       <label style="font-size:13px;color:var(--muted);margin-left:auto;display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" ${lsShowInactive ? 'checked' : ''} onchange="lsShowInactive=this.checked;renderPage()"> Show inactive</label>
     </div>
     <div class="card" style="padding:0"><div class="tbl-wrap"><table class="tbl">
-      <thead><tr><th>Bar / Store</th><th>Repeat</th><th>Last serviced</th><th>Next due</th><th>Status</th><th></th></tr></thead>
-      <tbody>${trs || '<tr><td colspan="6" class="empty">Nothing matches.</td></tr>'}</tbody>
+      <thead><tr><th>Bar / Store</th><th>Last serviced</th><th>Due by</th><th>Status</th><th></th></tr></thead>
+      <tbody>${trs || '<tr><td colspan="5" class="empty">Nothing matches.</td></tr>'}</tbody>
     </table></div></div>
-    <div style="font-size:12px;color:var(--muted)">Ops sets the schedule: pick a repeat interval per bar (next due = last serviced + interval) or book a specific date with Schedule. A booked date always wins over the interval.</div>`;
+    <div style="font-size:12px;color:var(--muted)">Every bar and store must be serviced at least once every ${LS_CYCLE_DAYS} days, so it is due by last service + ${LS_CYCLE_DAYS} days. Serviced = last visit is within that window; Pending = past due or never serviced. Use Schedule to book the next visit.</div>`;
 }
 
-async function lsSetInterval(barId, v) {
-  const rec = lsCfg(barId) || { id: 'cfg:' + barId, type: 'cfg', barId: String(barId) };
-  rec.intervalDays = v ? Number(v) : 0;
-  await lsSave(rec);
+// ── Overview: visits per bar by week or by month ───────────────────────────
+function lsMonday(s) { const [y, m, d] = s.split('-').map(Number); return lsAddDays(s, -((new Date(Date.UTC(y, m - 1, d)).getUTCDay() + 6) % 7)); }
+function lsOverviewPeriods() {
+  const t = lsToday(), out = [];
+  const short = s => new Date(s + 'T00:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+  if (lsOvMode === 'week') {
+    const cur = lsMonday(t);
+    for (let k = 7; k >= 0; k--) {
+      const start = lsAddDays(cur, 7 * (lsOvOffset * 8 - k)), end = lsAddDays(start, 6);
+      out.push({ start, end, label: short(start), sub: '– ' + short(end), now: t >= start && t <= end, past: end < t });
+    }
+  } else {
+    const [y, m] = t.split('-').map(Number);
+    for (let k = 5; k >= 0; k--) {
+      const d = new Date(Date.UTC(y, m - 1 + lsOvOffset * 6 - k, 1));
+      const start = d.toISOString().slice(0, 10), end = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).toISOString().slice(0, 10);
+      out.push({ start, end, label: d.toLocaleDateString('en-IN', { month: 'short', year: '2-digit', timeZone: 'UTC' }), sub: '', now: t >= start && t <= end, past: end < t });
+    }
+  }
+  return out;
+}
+function lsOverviewHtml() {
+  const periods = lsOverviewPeriods();
+  const q = lsSearch.toLowerCase();
+  const barsList = lsBars(false).filter(b => !q || (b.barName + ' ' + (b.area || '')).toLowerCase().includes(q));
+  const done = lsVisits().filter(v => v.status === 'done');
+  const cell = (b, p) => done.filter(v => String(v.barId) === String(b.id) && v.date >= p.start && v.date <= p.end).length;
+  const trs = barsList.map(b => {
+    let total = 0;
+    const tds = periods.map(p => {
+      const n = cell(b, p); total += n;
+      if (n) return `<td style="text-align:center">${lsChip(String(n), LS_GREEN)}</td>`;
+      return `<td style="text-align:center;color:${p.past ? LS_RED : 'var(--muted)'}">${p.past ? '0' : '–'}</td>`;
+    }).join('');
+    return `<tr><td style="font-weight:600;white-space:nowrap">${lsEsc(b.barName)}</td>${tds}<td style="text-align:center;font-weight:700">${total}</td></tr>`;
+  }).join('');
+  const sums = periods.map(p => {
+    const vs = done.filter(v => v.date >= p.start && v.date <= p.end && barsList.some(b => String(b.id) === String(v.barId)));
+    return { visits: vs.length, bars: new Set(vs.map(v => String(v.barId))).size };
+  });
+  const foot = (label, f) => `<tr style="background:var(--hover);font-weight:700"><td>${label}</td>${sums.map(s => `<td style="text-align:center">${f(s)}</td>`).join('')}<td></td></tr>`;
+  const mode = (id, label) => `<button class="btn ${lsOvMode === id ? 'btn-primary' : 'btn-ghost'} btn-sm" onclick="lsOvMode='${id}';lsOvOffset=0;renderPage()">${label}</button>`;
+  const head = periods.map(p => `<th style="text-align:center;${p.now ? 'color:var(--accent)' : ''};white-space:nowrap">${p.label}${p.sub ? '<div style="font-weight:500;text-transform:none;letter-spacing:0">' + p.sub + '</div>' : ''}</th>`).join('');
+  return `
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:14px;flex-wrap:wrap">
+      ${mode('week', 'Weekly')}${mode('month', 'Monthly')}
+      <button class="btn btn-ghost btn-sm" onclick="lsOvOffset--;renderPage()">‹ Earlier</button>
+      <button class="btn btn-ghost btn-sm" ${lsOvOffset >= 0 ? 'disabled style="opacity:.4"' : ''} onclick="lsOvOffset=Math.min(0,lsOvOffset+1);renderPage()">Later ›</button>
+      <input class="inp" style="width:220px;margin-left:auto" placeholder="Search bar or store…" value="${lsEsc(lsSearch)}" id="ls-search" oninput="lsSearch=this.value;renderPage();var e=document.getElementById('ls-search');if(e){e.focus();e.setSelectionRange(e.value.length,e.value.length)}">
+    </div>
+    <div class="card" style="padding:0"><div class="tbl-wrap"><table class="tbl">
+      <thead><tr><th>Bar / Store</th>${head}<th style="text-align:center">Total</th></tr></thead>
+      <tbody>${trs || '<tr><td colspan="' + (periods.length + 2) + '" class="empty">Nothing matches.</td></tr>'}</tbody>
+      <tfoot>${foot('Visits', s => s.visits)}${foot('Bars serviced', s => s.bars + ' of ' + barsList.length)}${foot('Coverage', s => barsList.length ? Math.round(100 * s.bars / barsList.length) + '%' : '–')}</tfoot>
+    </table></div></div>
+    <div style="font-size:12px;color:var(--muted)">Number of completed visits per bar in each ${lsOvMode === 'week' ? 'week (Mon–Sun)' : 'month'}. A red 0 is a finished period with no visit. Active bars and stores only.</div>`;
 }
 
 // ── Visits ────────────────────────────────────────────────────────────────
