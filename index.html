@@ -1199,8 +1199,7 @@ function pageLineService() {
     <div style="display:flex;gap:8px;align-items:center;margin-bottom:16px;flex-wrap:wrap">
       ${tab('schedule', 'Schedule')}${tab('overview', 'Overview')}${tab('complaints', 'Complaints' + (openCmp ? ' (' + openCmp + ')' : ''))}${tab('visits', 'Visit log')}
       <div style="margin-left:auto;display:flex;gap:8px">
-        <button class="btn btn-ghost btn-sm" onclick="lsOpenVisit('', '', '', 'schedule')">+ Schedule visit</button>
-        <button class="btn btn-primary btn-sm" onclick="lsOpenComplaint('')">+ New complaint</button>
+        <button class="btn btn-primary btn-sm" onclick="lsOpenVisit('', '', '', 'schedule')">+ Schedule visit</button>
       </div>
     </div>
     ${body}`;
@@ -1369,7 +1368,15 @@ function lsOpenVisit(barId, visitId, complaintId, mode) {
     <div style="display:grid;gap:14px">
       <div><label class="lbl">Bar / Store</label><select class="inp" id="lsv-bar" onchange="lsVisitCmpRefresh()">${barOpts}</select></div>
       <div><label class="lbl">Visit is for</label><select class="inp" id="lsv-purpose" onchange="lsVisitCmpRefresh()">${Object.keys(LS_PURPOSES).map(k => `<option value="${k}" ${k === purpose ? 'selected' : ''}>${LS_PURPOSES[k]}</option>`).join('')}</select></div>
-      <div id="lsv-cmp-wrap" style="display:none"><label class="lbl">Complaint to attend</label><select class="inp" id="lsv-cmp" data-sel="${lsEsc(d.complaintId || '')}"></select></div>
+      <div id="lsv-cmp-wrap" style="display:none"><label class="lbl">Complaint to attend</label><select class="inp" id="lsv-cmp" data-sel="${lsEsc(d.complaintId || '')}" onchange="lsVisitCmpRefresh()"></select></div>
+      <div id="lsv-new" style="display:none;gap:14px;grid-template-columns:1fr;background:var(--hover);border-radius:8px;padding:12px">
+        <div class="grid2" style="gap:14px">
+          <div><label class="lbl">Issue</label><select class="inp" id="lsn-cat">${LS_CATEGORIES.map(x => `<option>${lsEsc(x)}</option>`).join('')}</select></div>
+          <div><label class="lbl">Priority</label><select class="inp" id="lsn-pri"><option value="normal">Normal</option><option value="urgent">Urgent</option></select></div>
+        </div>
+        <div><label class="lbl">Reported by (name / phone)</label><input class="inp" id="lsn-rep"></div>
+        <div><label class="lbl">What they said</label><textarea class="inp" id="lsn-desc" rows="2" placeholder="e.g. CO2 hissing near the keg room, beer foaming on the 2nd tap"></textarea></div>
+      </div>
       <div class="grid2" style="gap:14px">
         <div><label class="lbl">Date</label><input type="date" class="inp" id="lsv-date" value="${lsEsc(date)}"></div>
         <div><label class="lbl">Status</label><select class="inp" id="lsv-status">${stOpts}</select></div>
@@ -1393,11 +1400,13 @@ function lsVisitCmpRefresh() {
   const bar = document.getElementById('lsv-bar').value, purpose = document.getElementById('lsv-purpose').value;
   const sel = document.getElementById('lsv-cmp'), wrap = document.getElementById('lsv-cmp-wrap');
   const keep = sel.value || sel.getAttribute('data-sel') || '';
+  sel.setAttribute('data-sel', '');
   wrap.style.display = purpose === 'cleaning' ? 'none' : '';
   const list = lsComplaints().filter(c => String(c.barId) === String(bar) && (c.status !== 'resolved' || c.id === keep))
     .sort((a, b) => (b.raised || '').localeCompare(a.raised || ''));
-  sel.innerHTML = (list.length ? '<option value="">Select…</option>' : '<option value="">No open complaints for this bar</option>') +
+  sel.innerHTML = '<option value="">Select…</option><option value="__new__"' + (keep === '__new__' ? ' selected' : '') + '>+ New complaint</option>' +
     list.map(c => `<option value="${lsEsc(c.id)}" ${c.id === keep ? 'selected' : ''}>${lsEsc(lsFmt(c.raised))} · ${lsEsc(c.category || '')} — ${lsEsc((c.description || '').slice(0, 50))}</option>`).join('');
+  document.getElementById('lsv-new').style.display = purpose !== 'cleaning' && sel.value === '__new__' ? 'grid' : 'none';
 }
 
 async function lsSaveVisit() {
@@ -1406,12 +1415,24 @@ async function lsSaveVisit() {
   if (!barId) { alert('Choose a bar or store.'); return; }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { alert('Enter a date.'); return; }
   const purpose = g('lsv-purpose'), cmpId = purpose === 'cleaning' ? '' : g('lsv-cmp');
-  if (purpose !== 'cleaning' && !cmpId) { alert('Choose the complaint this visit is for, or change "Visit is for" to Line cleaning.'); return; }
+  if (purpose !== 'cleaning' && !cmpId) { alert('Choose the complaint this visit is for, or log a new one. Or change "Visit is for" to Line cleaning.'); return; }
+  const isNewCmp = cmpId === '__new__';
+  if (isNewCmp && !g('lsn-desc').trim()) { alert('Describe the complaint.'); return; }
+  let cmpRealId = cmpId;
+  if (isNewCmp) {                                   // log the new complaint first, then link the visit to it
+    const now = new Date().toISOString(), by = lsUser();
+    const c = { id: 'cmp:' + uid(), type: 'cmp', barId: String(barId), raised: lsToday(), category: g('lsn-cat'), priority: g('lsn-pri'),
+      reporter: g('lsn-rep').trim(), description: g('lsn-desc').trim(), status: 'open', assignedTo: '', assignedDate: '', resolvedDate: '', resolution: '',
+      createdBy: by, createdAt: now, log: [{ ts: now, by, text: 'Complaint logged: ' + g('lsn-cat') }] };
+    await lsSave(c);
+    logActivity('Line Service', `${lsBarName(c.barId)} · complaint logged · ${c.category}`);
+    cmpRealId = c.id;
+  }
   const id = g('lsv-id') || 'visit:' + uid();
   const old = lineService.find(r => r.id === id);
   const rec = Object.assign({}, old || { createdBy: lsUser(), createdAt: new Date().toISOString() }, {
     id, type: 'visit', barId: String(barId), date, status: g('lsv-status'), by: g('lsv-by').trim(),
-    lines: g('lsv-lines'), notes: g('lsv-notes').trim(), purpose, complaintId: cmpId
+    lines: g('lsv-lines'), notes: g('lsv-notes').trim(), purpose, complaintId: cmpRealId
   });
   if (rec.status === 'done' && !rec.completedAt) rec.completedAt = new Date().toISOString();
   closeModal();
@@ -1472,7 +1493,7 @@ function lsComplaintsHtml() {
       <thead><tr><th>Raised</th><th>Bar / Store</th><th>Issue</th><th>Details</th><th>Priority</th><th>Status</th><th>Age</th></tr></thead>
       <tbody>${trs || '<tr><td colspan="7" class="empty">No complaints here.</td></tr>'}</tbody>
     </table></div></div>
-    <div style="font-size:12px;color:var(--muted)">Click a row to update it, assign it to the vendor, book a visit or mark it resolved. Age turns red after 3 open days.</div>`;
+    <div style="font-size:12px;color:var(--muted)">Click a row to update it, assign it to the vendor or mark it resolved. New complaints are logged from + Schedule visit. Age turns red after 3 open days.</div>`;
 }
 
 function lsOpenComplaint(id) {
