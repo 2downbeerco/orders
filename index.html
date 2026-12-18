@@ -1116,7 +1116,7 @@ try { lineService = JSON.parse(localStorage.getItem('2down_line_service') || '[]
 let lsView = 'schedule', lsSearch = '', lsFilter = 'all', lsShowInactive = false;
 let lsCmpFilter = 'open', lsCmpSearch = '';
 let lsVisitFilter = 'all', lsVisitBar = '';
-let lsOvMode = 'week', lsOvOffset = 0;
+let lsOvMode = 'week', lsOvOffset = 0;   // lsOvOffset = how many weeks / months the window is shifted back (0 = up to now)
 
 const LS_CATEGORIES = ['CO2 leakage', 'Beer frothing', 'Low gas pressure', 'Line leak', 'Flat beer', 'Off taste / dirty lines', 'Keg coupler issue', 'Tap / faucet issue', 'Other'];
 const LS_CYCLE_DAYS = 30;   // every bar and store must be serviced at least this often
@@ -1260,18 +1260,25 @@ function lsOverviewPeriods() {
   if (lsOvMode === 'week') {
     const cur = lsMonday(t);
     for (let k = 7; k >= 0; k--) {
-      const start = lsAddDays(cur, 7 * (lsOvOffset * 8 - k)), end = lsAddDays(start, 6);
+      const start = lsAddDays(cur, 7 * (lsOvOffset - k)), end = lsAddDays(start, 6);
       out.push({ start, end, label: short(start), sub: '– ' + short(end), now: t >= start && t <= end, past: end < t });
     }
   } else {
     const [y, m] = t.split('-').map(Number);
     for (let k = 5; k >= 0; k--) {
-      const d = new Date(Date.UTC(y, m - 1 + lsOvOffset * 6 - k, 1));
+      const d = new Date(Date.UTC(y, m - 1 + lsOvOffset - k, 1));
       const start = d.toISOString().slice(0, 10), end = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).toISOString().slice(0, 10);
       out.push({ start, end, label: d.toLocaleDateString('en-IN', { month: 'short', year: '2-digit', timeZone: 'UTC' }), sub: '', now: t >= start && t <= end, past: end < t });
     }
   }
   return out;
+}
+function lsOvPick(v) {
+  if (!v) return;
+  const t = lsToday();
+  if (lsOvMode === 'week') lsOvOffset = Math.min(0, Math.round(lsDays(lsMonday(t), lsMonday(v)) / 7));
+  else { const [y, m] = v.split('-').map(Number), [ty, tm] = t.split('-').map(Number); lsOvOffset = Math.min(0, (y - ty) * 12 + (m - tm)); }
+  renderPage();
 }
 function lsOverviewHtml() {
   const periods = lsOverviewPeriods();
@@ -1303,13 +1310,19 @@ function lsOverviewHtml() {
   });
   const totV = sums.reduce((x, s) => x + s.visits, 0), totT = sums.reduce((x, s) => x + s.taps, 0);
   const foot = (label, f, tot) => `<tr style="background:var(--hover);font-weight:700"><td>${label}</td>${sums.map(s => `<td style="text-align:center">${f(s)}</td>`).join('')}<td style="text-align:center">${tot === undefined ? '' : tot}</td></tr>`;
+  // jump to a chosen week or month: it becomes the last column shown
+  const lastP = periods[periods.length - 1];
+  const picker = lsOvMode === 'week'
+    ? `<label style="font-size:13px;color:var(--muted);display:flex;gap:6px;align-items:center">Up to week of <input type="date" class="inp" style="width:150px" max="${lsToday()}" value="${lastP.start}" onchange="lsOvPick(this.value)"></label>`
+    : `<label style="font-size:13px;color:var(--muted);display:flex;gap:6px;align-items:center">Up to month <input type="month" class="inp" style="width:150px" max="${lsToday().slice(0, 7)}" value="${lastP.start.slice(0, 7)}" onchange="lsOvPick(this.value)"></label>`;
   const mode = (id, label) => `<button class="btn ${lsOvMode === id ? 'btn-primary' : 'btn-ghost'} btn-sm" onclick="lsOvMode='${id}';lsOvOffset=0;renderPage()">${label}</button>`;
   const head = periods.map(p => `<th style="text-align:center;${p.now ? 'color:var(--accent)' : ''};white-space:nowrap">${p.label}${p.sub ? '<div style="font-weight:500;text-transform:none;letter-spacing:0">' + p.sub + '</div>' : ''}</th>`).join('');
   return `
     <div style="display:flex;gap:8px;align-items:center;margin-bottom:14px;flex-wrap:wrap">
       ${mode('week', 'Weekly')}${mode('month', 'Monthly')}
-      <button class="btn btn-ghost btn-sm" onclick="lsOvOffset--;renderPage()">‹ Earlier</button>
-      <button class="btn btn-ghost btn-sm" ${lsOvOffset >= 0 ? 'disabled style="opacity:.4"' : ''} onclick="lsOvOffset=Math.min(0,lsOvOffset+1);renderPage()">Later ›</button>
+      <button class="btn btn-ghost btn-sm" onclick="lsOvOffset-=${lsOvMode === 'week' ? 8 : 6};renderPage()">‹ Earlier</button>
+      <button class="btn btn-ghost btn-sm" ${lsOvOffset >= 0 ? 'disabled style="opacity:.4"' : ''} onclick="lsOvOffset=Math.min(0,lsOvOffset+${lsOvMode === 'week' ? 8 : 6});renderPage()">Later ›</button>
+      ${picker}
       <input class="inp" style="width:220px;margin-left:auto" placeholder="Search bar or store…" value="${lsEsc(lsSearch)}" id="ls-search" oninput="lsSearch=this.value;renderPage();var e=document.getElementById('ls-search');if(e){e.focus();e.setSelectionRange(e.value.length,e.value.length)}">
     </div>
     <div class="card" style="padding:0"><div class="tbl-wrap"><table class="tbl">
