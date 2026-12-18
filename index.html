@@ -1176,14 +1176,16 @@ const LS_PURPOSES = { cleaning: 'Line cleaning', complaint: 'Complaint', both: '
 const lsPurpose = v => v.purpose || (v.complaintId ? 'both' : 'cleaning');
 const lsIsCleaning = v => lsPurpose(v) !== 'complaint';
 function lsBarStatus(bar) {
-  const vs = lsVisits().filter(v => String(v.barId) === String(bar.id) && lsIsCleaning(v));
+  const all = lsVisits().filter(v => String(v.barId) === String(bar.id));
+  const booked = all.filter(v => v.status === 'scheduled').sort((a, b) => a.date.localeCompare(b.date));   // any booked visit, whatever its purpose
+  const vs = all.filter(lsIsCleaning);
   const done = vs.filter(v => v.status === 'done').sort((a, b) => b.date.localeCompare(a.date));
   const sched = vs.filter(v => v.status === 'scheduled').sort((a, b) => a.date.localeCompare(b.date));
   const last = done[0] ? done[0].date : null;
   const due = last ? lsAddDays(last, LS_CYCLE_DAYS) : null;
   const late = due ? lsDays(due, lsToday()) : 0;          // days past the due date (0 or less = still on time)
   const pending = !last || late > 0;
-  return { last, due, late, pending, key: pending ? 'pending' : 'serviced', scheduled: sched[0] || null,
+  return { last, due, late, pending, key: pending ? 'pending' : 'serviced', scheduled: sched[0] || null, booked: booked[0] || null, bookedN: booked.length,
     order: !last ? -1e6 : -late };                         // never serviced first, then most overdue, then soonest due
 }
 
@@ -1212,19 +1214,21 @@ function lsScheduleHtml() {
   const counts = { all: rows.length, pending: 0, serviced: 0 };
   rows.forEach(r => counts[r.s.key]++);
   if (lsFilter !== 'all') rows = rows.filter(r => r.s.key === lsFilter);
-  rows.sort((a, b) => a.s.order - b.s.order || a.b.barName.localeCompare(b.b.barName));
+  // bars with a visit booked come first (soonest visit first), then the rest: never serviced, most overdue, soonest due
+  rows.sort((a, b) => (!!b.s.booked - !!a.s.booked) || (a.s.booked && b.s.booked ? a.s.booked.date.localeCompare(b.s.booked.date) : 0) ||
+    a.s.order - b.s.order || a.b.barName.localeCompare(b.b.barName));
   const chip = (id, label) => `<button class="btn ${lsFilter === id ? 'btn-primary' : 'btn-ghost'} btn-sm" onclick="lsFilter='${id}';renderPage()">${label} (${counts[id]})</button>`;
   const trs = rows.map(({ b, s }) => {
     let dueCell = '—';
     if (s.due) {
       dueCell = lsFmt(s.due) + (s.late > 0 ? `<div style="font-size:11px;color:${LS_RED}">${s.late} day${s.late === 1 ? '' : 's'} overdue</div>` : '');
     } else dueCell = '<span style="color:var(--muted)">Service now</span>';
-    if (s.scheduled) {
-      const after = s.due && lsDays(s.due, s.scheduled.date) > 0;
-      dueCell += `<div style="font-size:11px;color:${after ? LS_RED : 'var(--muted)'}">Booked ${lsFmt(s.scheduled.date)}${after ? ' — after due date' : ''}</div>`;
+    if (s.booked) {
+      const after = s.due && lsIsCleaning(s.booked) && lsDays(s.due, s.booked.date) > 0;
+      dueCell += `<div style="font-size:11px;font-weight:600;color:${after ? LS_RED : LS_BLUE}">Booked ${lsFmt(s.booked.date)} · ${LS_PURPOSES[lsPurpose(s.booked)]}${s.bookedN > 1 ? ' +' + (s.bookedN - 1) + ' more' : ''}${after ? ' — after due date' : ''}</div>`;
     }
     return `
-    <tr>
+    <tr${s.booked ? ' style="background:rgba(59,130,246,.07)"' : ''}>
       <td><div style="font-weight:600">${lsEsc(b.barName)}${b.inactive ? ' <span style="color:var(--muted);font-weight:400;font-size:12px">(inactive)</span>' : ''}</div><div style="font-size:12px;color:var(--muted)">${lsEsc(b.area || '')}</div></td>
       <td>${s.last ? lsFmt(s.last) : '<span style="color:var(--muted)">Never</span>'}</td>
       <td>${dueCell}</td>
