@@ -432,6 +432,7 @@ async function syncAllData() {
   if (!tdAuth.isStarted()) return;   // not logged in yet
   if (_syncLocked > 0) return; // a local write is in-flight — skip this sync round to avoid clobbering it
   const _seqAtStart = _writeSeq;
+  lsRefresh();
   try {
     const [remoteOrders, remoteBars, remoteKegs] = await Promise.all([
       sbGet('orders'), sbGet('bars'), sbGet('kegs')
@@ -564,6 +565,7 @@ function startAutoSync() {
               { event: '*', schema: 'public', table: 'orders' },
               { event: '*', schema: 'public', table: 'bars' },
               { event: '*', schema: 'public', table: 'kegs' },
+              { event: '*', schema: 'public', table: 'line_service' },
             ]
           },
           access_token: tdAuth.current()
@@ -660,6 +662,7 @@ async function startOrdersApp() {
   try { await loadHistory(); }
   catch (e) { console.error(e); showSyncError('Orders before June 2026 could not be loaded, so older sales and invoices are missing. Reload to try again.'); }
   loadData();
+  lsRefresh();
 }
 
 async function sbUpsert(table, id, data) {
@@ -1103,6 +1106,392 @@ function _filterRows(containerId, query) {
   });
 }
 
+// ── Line Service ───────────────────────────────────────────────────────────
+// Third-party line cleaning / servicing visits to bars and stores, plus complaints raised by them
+// (CO2 leakage, frothing, ...). Stored one row per record in the table line_service:
+//   cfg:<barId>  { type:'cfg',   barId, intervalDays }                       ops-chosen repeat interval
+//   visit:<id>   { type:'visit', barId, date, status, by, lines, notes, complaintId }
+//   cmp:<id>     { type:'cmp',   barId, raised, category, priority, reporter, description, status, ... , log:[] }
+let lineService = [];
+try { lineService = JSON.parse(localStorage.getItem('2down_line_service') || '[]'); } catch (_) {}
+let lsView = 'schedule', lsSearch = '', lsFilter = 'all', lsShowInactive = false;
+let lsCmpFilter = 'open', lsCmpSearch = '';
+let lsVisitFilter = 'all', lsVisitBar = '';
+
+const LS_CATEGORIES = ['CO2 leakage', 'Beer frothing', 'Low gas pressure', 'Line leak', 'Flat beer', 'Off taste / dirty lines', 'Keg coupler issue', 'Tap / faucet issue', 'Other'];
+const LS_INTERVALS = [14, 21, 30, 45, 60, 90];
+const LS_RED = '#DC2626', LS_ORANGE = '#D4821A', LS_GREEN = '#16A34A', LS_BLUE = '#2563EB', LS_GREY = '#7A8394';
+
+const lsEsc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+function lsToday() { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+function lsDays(a, b) { const p = s => { const [y, m, d] = s.split('-').map(Number); return Date.UTC(y, m - 1, d); }; return Math.round((p(b) - p(a)) / 86400000); }
+function lsAddDays(s, n) { const [y, m, d] = s.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10); }
+function lsUser() { try { return (JSON.parse(localStorage.getItem('2down_session')) || {}).email || ''; } catch (_) { return ''; } }
+const lsVisits = () => lineService.filter(r => r && r.type === 'visit');
+const lsComplaints = () => lineService.filter(r => r && r.type === 'cmp');
+const lsCfg = barId => lineService.find(r => r && r.type === 'cfg' && String(r.barId) === String(barId)) || null;
+function lsBarName(id) { const b = bars.find(x => String(x.id) === String(id)); return b ? b.barName : 'Bar ' + id; }
+function lsBars(includeInactive) {
+  return bars.filter(b => !b.isEvent && !/^event\b/i.test(b.barName || '') && (includeInactive || !b.inactive))
+    .sort((a, b) => (a.barName || '').localeCompare(b.barName || ''));
+}
+function lsChip(text, color) { return `<span class="badge" style="background:${color}22;color:${color};white-space:nowrap">${lsEsc(text)}</span>`; }
+function lsFmt(d) { return d ? fmtDate(d + 'T00:00:00') : '—'; }
+
+async function lsSave(rec) {
+  const i = lineService.findIndex(r => r.id === rec.id);
+  if (i >= 0) lineService[i] = rec; else lineService.push(rec);
+  localStorage.setItem('2down_line_service', JSON.stringify(lineService));
+  _syncLocked++; _writeSeq++;
+  try { await sbUpsert('line_service', rec.id, rec); }
+  catch (e) { showSyncError('Line service change could not be saved. Check your connection and try again.'); }
+  finally { _syncLocked--; }
+  renderPage();
+}
+async function lsRemove(id) {
+  lineService = lineService.filter(r => r.id !== id);
+  localStorage.setItem('2down_line_service', JSON.stringify(lineService));
+  _syncLocked++; _writeSeq++;
+  try { await sbDelete('line_service', id); } finally { _syncLocked--; }
+  renderPage();
+}
+async function lsRefresh() {
+  if (!tdAuth.isStarted() || _syncLocked > 0) return;
+  const seq = _writeSeq;
+  try {
+    const rows = (await sbGet('line_service')).filter(r => r && r.id && r.type);
+    if (_syncLocked > 0 || _writeSeq !== seq) return;
+    if (JSON.stringify(rows) !== JSON.stringify(lineService)) {
+      lineService = rows;
+      localStorage.setItem('2down_line_service', JSON.stringify(lineService));
+      if (currentTab === 'lineservice' && !isModalOpen() && !isEditingField()) renderPage();
+    }
+  } catch (_) {}
+}
+
+// Where a bar stands: last done visit, next due (a scheduled visit wins over the repeat interval)
+function lsBarStatus(bar) {
+  const cfg = lsCfg(bar.id), interval = cfg ? Number(cfg.intervalDays) || 0 : 0;
+  const vs = lsVisits().filter(v => String(v.barId) === String(bar.id));
+  const done = vs.filter(v => v.status === 'done').sort((a, b) => b.date.localeCompare(a.date));
+  const sched = vs.filter(v => v.status === 'scheduled').sort((a, b) => a.date.localeCompare(b.date));
+  const last = done[0] ? done[0].date : null;
+  let next = null;
+  if (sched[0]) next = sched[0].date; else if (interval && last) next = lsAddDays(last, interval);
+  const t = lsToday();
+  let key = 'none', label = last ? 'Not scheduled' : 'Never serviced', color = LS_GREY, order = 9e6;
+  if (next) {
+    const d = lsDays(t, next); order = d;
+    if (d < 0) { key = 'overdue'; label = 'Overdue ' + (-d) + 'd'; color = LS_RED; }
+    else if (d <= 7) { key = 'soon'; label = d === 0 ? 'Due today' : 'Due in ' + d + 'd'; color = LS_ORANGE; }
+    else { key = 'ok'; label = 'Due in ' + d + 'd'; color = LS_GREEN; }
+  } else if (interval && !last) { key = 'soon'; label = 'Needs first visit'; color = LS_ORANGE; order = 0; }
+  return { key, label, color, order, last, next, interval, scheduled: sched[0] || null };
+}
+
+function pageLineService() {
+  const t = lsToday();
+  const rows = lsBars(true).map(b => ({ b, s: lsBarStatus(b) }));
+  const overdue = rows.filter(r => !r.b.inactive && r.s.key === 'overdue').length;
+  const soon = rows.filter(r => !r.b.inactive && r.s.key === 'soon').length;
+  const openCmp = lsComplaints().filter(c => c.status !== 'resolved').length;
+  const done30 = lsVisits().filter(v => v.status === 'done' && lsDays(v.date, t) <= 30 && lsDays(v.date, t) >= 0).length;
+  const card = (label, val, color) => `<div class="card" style="padding:16px;text-align:center;margin-bottom:0"><div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">${label}</div><div style="font-size:24px;font-weight:800;color:${color}">${val}</div></div>`;
+  const tab = (id, label) => `<button class="btn ${lsView === id ? 'btn-primary' : 'btn-ghost'} btn-sm" onclick="lsView='${id}';renderPage()">${label}</button>`;
+  let body = '';
+  if (lsView === 'schedule') body = lsScheduleHtml(rows);
+  else if (lsView === 'complaints') body = lsComplaintsHtml();
+  else body = lsVisitLogHtml();
+  return `
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:20px">
+      ${card('Overdue', overdue, overdue ? LS_RED : 'var(--text)')}${card('Due in 7 days', soon, soon ? LS_ORANGE : 'var(--text)')}
+      ${card('Open complaints', openCmp, openCmp ? LS_RED : 'var(--text)')}${card('Visits done (30 days)', done30, 'var(--text)')}
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:16px;flex-wrap:wrap">
+      ${tab('schedule', 'Schedule')}${tab('complaints', 'Complaints' + (openCmp ? ' (' + openCmp + ')' : ''))}${tab('visits', 'Visit log')}
+      <div style="margin-left:auto;display:flex;gap:8px">
+        <button class="btn btn-ghost btn-sm" onclick="lsOpenVisit('', '', '', 'schedule')">+ Schedule visit</button>
+        <button class="btn btn-primary btn-sm" onclick="lsOpenComplaint('')">+ New complaint</button>
+      </div>
+    </div>
+    ${body}`;
+}
+
+function lsScheduleHtml(all) {
+  const q = lsSearch.toLowerCase();
+  let rows = all.filter(r => (lsShowInactive || !r.b.inactive) && (!q || (r.b.barName + ' ' + (r.b.area || '')).toLowerCase().includes(q)));
+  const counts = { all: rows.length, overdue: 0, soon: 0, ok: 0, none: 0 };
+  rows.forEach(r => counts[r.s.key]++);
+  if (lsFilter !== 'all') rows = rows.filter(r => r.s.key === lsFilter);
+  rows.sort((a, b) => a.s.order - b.s.order || a.b.barName.localeCompare(b.b.barName));
+  const chip = (id, label) => `<button class="btn ${lsFilter === id ? 'btn-primary' : 'btn-ghost'} btn-sm" onclick="lsFilter='${id}';renderPage()">${label} (${counts[id]})</button>`;
+  const opts = cur => ['<option value="">No repeat</option>'].concat((LS_INTERVALS.includes(cur) || !cur ? LS_INTERVALS : LS_INTERVALS.concat([cur]).sort((a, b) => a - b))
+    .map(n => `<option value="${n}" ${n === cur ? 'selected' : ''}>Every ${n} days</option>`)).join('');
+  const trs = rows.map(({ b, s }) => `
+    <tr data-search="${lsEsc(b.barName + ' ' + (b.area || ''))}">
+      <td><div style="font-weight:600">${lsEsc(b.barName)}${b.inactive ? ' <span style="color:var(--muted);font-weight:400;font-size:12px">(inactive)</span>' : ''}</div><div style="font-size:12px;color:var(--muted)">${lsEsc(b.area || '')}</div></td>
+      <td><select class="inp" style="padding:6px 8px;font-size:13px;width:140px" onchange="lsSetInterval('${b.id}', this.value)">${opts(s.interval)}</select></td>
+      <td>${lsFmt(s.last)}</td>
+      <td>${s.next ? lsFmt(s.next) + (s.scheduled ? ' <span style="font-size:11px;color:var(--muted)">(booked)</span>' : '') : '—'}</td>
+      <td>${lsChip(s.label, s.color)}</td>
+      <td style="white-space:nowrap">
+        <button class="btn btn-ghost btn-sm" onclick="lsOpenVisit('${b.id}', '', '', 'schedule')">Schedule</button>
+        <button class="btn btn-primary btn-sm" onclick="lsOpenVisit('${b.id}', '', '', 'done')">Mark done</button>
+        <button class="btn btn-ghost btn-sm" onclick="lsVisitBar='${b.id}';lsVisitFilter='all';lsView='visits';renderPage()">History</button>
+      </td>
+    </tr>`).join('');
+  return `
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:14px;flex-wrap:wrap">
+      <input class="inp" style="width:240px" placeholder="Search bar or store…" value="${lsEsc(lsSearch)}" oninput="lsSearch=this.value;renderPage();var e=document.getElementById('ls-search');if(e){e.focus();e.setSelectionRange(e.value.length,e.value.length)}" id="ls-search">
+      ${chip('all', 'All')}${chip('overdue', 'Overdue')}${chip('soon', 'Due soon')}${chip('ok', 'On track')}${chip('none', 'Not scheduled')}
+      <label style="font-size:13px;color:var(--muted);margin-left:auto;display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" ${lsShowInactive ? 'checked' : ''} onchange="lsShowInactive=this.checked;renderPage()"> Show inactive</label>
+    </div>
+    <div class="card" style="padding:0"><div class="tbl-wrap"><table class="tbl">
+      <thead><tr><th>Bar / Store</th><th>Repeat</th><th>Last serviced</th><th>Next due</th><th>Status</th><th></th></tr></thead>
+      <tbody>${trs || '<tr><td colspan="6" class="empty">Nothing matches.</td></tr>'}</tbody>
+    </table></div></div>
+    <div style="font-size:12px;color:var(--muted)">Ops sets the schedule: pick a repeat interval per bar (next due = last serviced + interval) or book a specific date with Schedule. A booked date always wins over the interval.</div>`;
+}
+
+async function lsSetInterval(barId, v) {
+  const rec = lsCfg(barId) || { id: 'cfg:' + barId, type: 'cfg', barId: String(barId) };
+  rec.intervalDays = v ? Number(v) : 0;
+  await lsSave(rec);
+}
+
+// ── Visits ────────────────────────────────────────────────────────────────
+const LS_VSTATUS = { scheduled: ['Scheduled', LS_BLUE], done: ['Done', LS_GREEN], missed: ['Missed', LS_RED], cancelled: ['Cancelled', LS_GREY] };
+
+function lsVisitLogHtml() {
+  let vs = lsVisits();
+  if (lsVisitBar) vs = vs.filter(v => String(v.barId) === String(lsVisitBar));
+  const c = { all: vs.length, scheduled: 0, done: 0, other: 0 };
+  vs.forEach(v => { if (v.status === 'scheduled') c.scheduled++; else if (v.status === 'done') c.done++; else c.other++; });
+  if (lsVisitFilter === 'scheduled') vs = vs.filter(v => v.status === 'scheduled');
+  else if (lsVisitFilter === 'done') vs = vs.filter(v => v.status === 'done');
+  else if (lsVisitFilter === 'other') vs = vs.filter(v => v.status === 'missed' || v.status === 'cancelled');
+  vs.sort((a, b) => (lsVisitFilter === 'scheduled' ? a.date.localeCompare(b.date) : b.date.localeCompare(a.date)));
+  const chip = (id, label) => `<button class="btn ${lsVisitFilter === id ? 'btn-primary' : 'btn-ghost'} btn-sm" onclick="lsVisitFilter='${id}';renderPage()">${label} (${c[id]})</button>`;
+  const barOpts = '<option value="">All bars and stores</option>' + lsBars(true).map(b => `<option value="${b.id}" ${String(b.id) === String(lsVisitBar) ? 'selected' : ''}>${lsEsc(b.barName)}</option>`).join('');
+  const trs = vs.map(v => {
+    const [lbl, col] = LS_VSTATUS[v.status] || [v.status, LS_GREY];
+    return `<tr style="cursor:pointer" onclick="lsOpenVisit('${v.barId}', '${v.id}', '', '')">
+      <td style="white-space:nowrap">${lsFmt(v.date)}</td><td style="font-weight:600">${lsEsc(lsBarName(v.barId))}</td>
+      <td>${lsChip(lbl, col)}</td><td>${lsEsc(v.by || '—')}</td><td>${v.lines ? lsEsc(v.lines) : '—'}</td>
+      <td style="max-width:320px">${v.complaintId ? '🔧 ' : ''}${lsEsc(v.notes || '')}</td></tr>`;
+  }).join('');
+  return `
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:14px;flex-wrap:wrap">
+      <select class="inp" style="width:240px" onchange="lsVisitBar=this.value;renderPage()">${barOpts}</select>
+      ${chip('all', 'All')}${chip('scheduled', 'Scheduled')}${chip('done', 'Done')}${chip('other', 'Missed / cancelled')}
+    </div>
+    <div class="card" style="padding:0"><div class="tbl-wrap"><table class="tbl">
+      <thead><tr><th>Date</th><th>Bar / Store</th><th>Status</th><th>Serviced by</th><th>Lines</th><th>Notes</th></tr></thead>
+      <tbody>${trs || '<tr><td colspan="6" class="empty">No visits yet.</td></tr>'}</tbody>
+    </table></div></div>
+    <div style="font-size:12px;color:var(--muted)">Click a row to edit it. 🔧 marks a visit made for a complaint.</div>`;
+}
+
+function lsModal(inner, width) {
+  document.getElementById('modal-container').innerHTML = `<div class="modal-overlay" onclick="if(event.target===this)closeModal()"><div class="modal-box" style="max-width:${width || 520}px">${inner}</div></div>`;
+}
+
+// mode: 'schedule' | 'done' | '' (editing an existing visit)
+function lsOpenVisit(barId, visitId, complaintId, mode) {
+  let v = visitId ? lineService.find(r => r.id === visitId) : null;
+  let completing = false;
+  if (!v && mode === 'done' && barId) {          // completing a booked visit: use the earliest one
+    const st = lsBarStatus(bars.find(b => String(b.id) === String(barId)) || { id: barId });
+    if (st.scheduled) { v = st.scheduled; completing = true; }
+  }
+  const isNew = !v;
+  const d = v || { barId: barId || '', date: lsToday(), status: mode === 'done' ? 'done' : 'scheduled', by: '', lines: '', notes: '', complaintId: complaintId || '' };
+  const status = completing ? 'done' : d.status;
+  const date = completing ? lsToday() : d.date;
+  const vendors = [...new Set(lsVisits().map(x => x.by).filter(Boolean))];
+  const barOpts = '<option value="">Select…</option>' + lsBars(true).map(b => `<option value="${b.id}" ${String(b.id) === String(d.barId) ? 'selected' : ''}>${lsEsc(b.barName)}</option>`).join('');
+  const stOpts = Object.keys(LS_VSTATUS).map(k => `<option value="${k}" ${k === status ? 'selected' : ''}>${LS_VSTATUS[k][0]}</option>`).join('');
+  lsModal(`
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:18px">
+      <div style="font-size:18px;font-weight:700">${isNew ? (mode === 'done' ? 'Log a completed visit' : 'Schedule a visit') : 'Visit'}</div>
+      <button class="btn btn-ghost btn-sm" onclick="closeModal()">✕</button></div>
+    ${completing ? `<div style="background:var(--accent-bg);border-radius:8px;padding:10px 12px;font-size:13px;margin-bottom:14px">Completing the visit booked for ${lsFmt(v.date)}.</div>` : ''}
+    <input type="hidden" id="lsv-id" value="${v ? lsEsc(v.id) : ''}"><input type="hidden" id="lsv-cmp" value="${lsEsc(d.complaintId || '')}">
+    <div style="display:grid;gap:14px">
+      <div><label class="lbl">Bar / Store</label><select class="inp" id="lsv-bar">${barOpts}</select></div>
+      <div class="grid2" style="gap:14px">
+        <div><label class="lbl">Date</label><input type="date" class="inp" id="lsv-date" value="${lsEsc(date)}"></div>
+        <div><label class="lbl">Status</label><select class="inp" id="lsv-status">${stOpts}</select></div>
+      </div>
+      <div class="grid2" style="gap:14px">
+        <div><label class="lbl">Serviced by (third party)</label><input class="inp" id="lsv-by" list="lsv-vendors" value="${lsEsc(d.by || '')}" placeholder="Vendor / technician"><datalist id="lsv-vendors">${vendors.map(x => `<option value="${lsEsc(x)}">`).join('')}</datalist></div>
+        <div><label class="lbl">Lines / taps serviced</label><input type="number" min="0" class="inp" id="lsv-lines" value="${lsEsc(d.lines || '')}" placeholder="Optional"></div>
+      </div>
+      <div><label class="lbl">Notes</label><textarea class="inp" id="lsv-notes" rows="3" placeholder="Anything the team should know">${lsEsc(d.notes || '')}</textarea></div>
+    </div>
+    <div style="display:flex;gap:10px;margin-top:20px;justify-content:space-between">
+      <div>${isNew ? '' : `<button class="btn btn-danger btn-sm" onclick="lsDeleteVisit('${lsEsc(v.id)}')">Delete</button>`}</div>
+      <div style="display:flex;gap:10px"><button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" onclick="lsSaveVisit()">Save</button></div>
+    </div>`);
+}
+
+async function lsSaveVisit() {
+  const g = id => document.getElementById(id).value;
+  const barId = g('lsv-bar'), date = g('lsv-date');
+  if (!barId) { alert('Choose a bar or store.'); return; }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { alert('Enter a date.'); return; }
+  const id = g('lsv-id') || 'visit:' + uid();
+  const old = lineService.find(r => r.id === id);
+  const rec = Object.assign({}, old || { createdBy: lsUser(), createdAt: new Date().toISOString() }, {
+    id, type: 'visit', barId: String(barId), date, status: g('lsv-status'), by: g('lsv-by').trim(),
+    lines: g('lsv-lines'), notes: g('lsv-notes').trim(), complaintId: g('lsv-cmp') || ''
+  });
+  if (rec.status === 'done' && !rec.completedAt) rec.completedAt = new Date().toISOString();
+  closeModal();
+  await lsSave(rec);
+  const verb = old ? 'updated' : (rec.status === 'scheduled' ? 'scheduled' : 'logged');
+  logActivity('Line Service', `${lsBarName(rec.barId)} · visit ${verb} · ${lsFmt(rec.date)} · ${LS_VSTATUS[rec.status][0]}`);
+  // a visit made for a complaint moves it to "assigned"
+  if (rec.complaintId) {
+    const c = lineService.find(r => r.id === rec.complaintId);
+    if (c && c.status === 'open') {
+      c.status = 'assigned'; c.assignedDate = c.assignedDate || rec.date; c.assignedTo = c.assignedTo || rec.by || '';
+      (c.log = c.log || []).push({ ts: new Date().toISOString(), by: lsUser(), text: 'Vendor visit ' + (rec.status === 'done' ? 'done' : 'booked') + ' for ' + lsFmt(rec.date) });
+      await lsSave(c);
+    }
+  }
+}
+async function lsDeleteVisit(id) {
+  if (!confirm('Delete this visit record?')) return;
+  const v = lineService.find(r => r.id === id);
+  closeModal();
+  await lsRemove(id);
+  if (v) logActivity('Line Service', `${lsBarName(v.barId)} · visit deleted · ${lsFmt(v.date)}`);
+}
+
+// ── Complaints ────────────────────────────────────────────────────────────
+const LS_CSTATUS = { open: ['Open', LS_RED], assigned: ['With vendor', LS_ORANGE], resolved: ['Resolved', LS_GREEN] };
+
+function lsComplaintsHtml() {
+  const all = lsComplaints();
+  const q = lsCmpSearch.toLowerCase();
+  let cs = all.filter(c => !q || (lsBarName(c.barId) + ' ' + c.category + ' ' + (c.description || '')).toLowerCase().includes(q));
+  const n = { open: cs.filter(c => c.status !== 'resolved').length, resolved: cs.filter(c => c.status === 'resolved').length, all: cs.length };
+  if (lsCmpFilter === 'open') cs = cs.filter(c => c.status !== 'resolved');
+  else if (lsCmpFilter === 'resolved') cs = cs.filter(c => c.status === 'resolved');
+  const t = lsToday();
+  cs.sort((a, b) => {
+    if (lsCmpFilter === 'resolved') return (b.resolvedDate || '').localeCompare(a.resolvedDate || '');
+    const ua = a.status !== 'resolved' && a.priority === 'urgent' ? 0 : 1, ub = b.status !== 'resolved' && b.priority === 'urgent' ? 0 : 1;
+    return ua - ub || a.raised.localeCompare(b.raised);
+  });
+  const chip = (id, label) => `<button class="btn ${lsCmpFilter === id ? 'btn-primary' : 'btn-ghost'} btn-sm" onclick="lsCmpFilter='${id}';renderPage()">${label} (${n[id]})</button>`;
+  const trs = cs.map(c => {
+    const [lbl, col] = LS_CSTATUS[c.status] || [c.status, LS_GREY];
+    const age = lsDays(c.raised, c.status === 'resolved' && c.resolvedDate ? c.resolvedDate : t);
+    const ageCol = c.status !== 'resolved' && age >= 3 ? LS_RED : 'var(--text)';
+    return `<tr style="cursor:pointer" onclick="lsOpenComplaint('${c.id}')">
+      <td style="white-space:nowrap">${lsFmt(c.raised)}</td><td style="font-weight:600">${lsEsc(lsBarName(c.barId))}</td>
+      <td>${lsEsc(c.category)}</td><td style="max-width:300px">${lsEsc((c.description || '').slice(0, 110))}${(c.description || '').length > 110 ? '…' : ''}</td>
+      <td>${c.priority === 'urgent' ? lsChip('Urgent', LS_RED) : '<span style="color:var(--muted)">Normal</span>'}</td>
+      <td>${lsChip(lbl, col)}</td><td style="color:${ageCol};white-space:nowrap">${age}d</td></tr>`;
+  }).join('');
+  return `
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:14px;flex-wrap:wrap">
+      <input class="inp" style="width:240px" placeholder="Search complaints…" value="${lsEsc(lsCmpSearch)}" id="ls-csearch" oninput="lsCmpSearch=this.value;renderPage();var e=document.getElementById('ls-csearch');if(e){e.focus();e.setSelectionRange(e.value.length,e.value.length)}">
+      ${chip('open', 'Open')}${chip('resolved', 'Resolved')}${chip('all', 'All')}
+    </div>
+    <div class="card" style="padding:0"><div class="tbl-wrap"><table class="tbl">
+      <thead><tr><th>Raised</th><th>Bar / Store</th><th>Issue</th><th>Details</th><th>Priority</th><th>Status</th><th>Age</th></tr></thead>
+      <tbody>${trs || '<tr><td colspan="7" class="empty">No complaints here.</td></tr>'}</tbody>
+    </table></div></div>
+    <div style="font-size:12px;color:var(--muted)">Click a row to update it, assign it to the vendor, book a visit or mark it resolved. Age turns red after 3 open days.</div>`;
+}
+
+function lsOpenComplaint(id) {
+  const c = id ? lineService.find(r => r.id === id) : null;
+  const isNew = !c;
+  const d = c || { barId: '', raised: lsToday(), category: LS_CATEGORIES[0], priority: 'normal', reporter: '', description: '', status: 'open', assignedTo: '', assignedDate: '', resolvedDate: '', resolution: '', log: [] };
+  const barOpts = '<option value="">Select…</option>' + lsBars(true).map(b => `<option value="${b.id}" ${String(b.id) === String(d.barId) ? 'selected' : ''}>${lsEsc(b.barName)}</option>`).join('');
+  const catOpts = LS_CATEGORIES.map(x => `<option ${x === d.category ? 'selected' : ''}>${lsEsc(x)}</option>`).join('');
+  const stOpts = Object.keys(LS_CSTATUS).map(k => `<option value="${k}" ${k === d.status ? 'selected' : ''}>${LS_CSTATUS[k][0]}</option>`).join('');
+  const vendors = [...new Set(lsVisits().map(x => x.by).concat(lsComplaints().map(x => x.assignedTo)).filter(Boolean))];
+  const log = (d.log || []).slice().reverse().map(l => `<div style="font-size:12px;padding:6px 0;border-top:1px solid var(--border)"><span style="color:var(--muted)">${new Date(l.ts).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}${l.by ? ' · ' + lsEsc(l.by) : ''}</span><br>${lsEsc(l.text)}</div>`).join('');
+  const linked = c ? lsVisits().filter(v => v.complaintId === c.id).sort((a, b) => b.date.localeCompare(a.date)) : [];
+  lsModal(`
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:18px">
+      <div style="font-size:18px;font-weight:700">${isNew ? 'New complaint' : 'Complaint'}</div>
+      <button class="btn btn-ghost btn-sm" onclick="closeModal()">✕</button></div>
+    <input type="hidden" id="lsc-id" value="${c ? lsEsc(c.id) : ''}">
+    <div style="display:grid;gap:14px">
+      <div class="grid2" style="gap:14px">
+        <div><label class="lbl">Bar / Store</label><select class="inp" id="lsc-bar">${barOpts}</select></div>
+        <div><label class="lbl">Date raised</label><input type="date" class="inp" id="lsc-raised" value="${lsEsc(d.raised)}"></div>
+      </div>
+      <div class="grid2" style="gap:14px">
+        <div><label class="lbl">Issue</label><select class="inp" id="lsc-cat">${catOpts}</select></div>
+        <div><label class="lbl">Priority</label><select class="inp" id="lsc-pri"><option value="normal" ${d.priority !== 'urgent' ? 'selected' : ''}>Normal</option><option value="urgent" ${d.priority === 'urgent' ? 'selected' : ''}>Urgent</option></select></div>
+      </div>
+      <div><label class="lbl">Reported by (name / phone)</label><input class="inp" id="lsc-rep" value="${lsEsc(d.reporter || '')}"></div>
+      <div><label class="lbl">What they said</label><textarea class="inp" id="lsc-desc" rows="3" placeholder="e.g. CO2 hissing near the keg room, beer foaming on the 2nd tap">${lsEsc(d.description || '')}</textarea></div>
+      <div style="border-top:1px solid var(--border);padding-top:14px;display:grid;gap:14px">
+        <div class="grid2" style="gap:14px">
+          <div><label class="lbl">Status</label><select class="inp" id="lsc-status" onchange="lsCmpStatusChanged()">${stOpts}</select></div>
+          <div><label class="lbl">Assigned to (vendor)</label><input class="inp" id="lsc-to" list="lsc-vendors" value="${lsEsc(d.assignedTo || '')}"><datalist id="lsc-vendors">${vendors.map(x => `<option value="${lsEsc(x)}">`).join('')}</datalist></div>
+        </div>
+        <div id="lsc-res" style="${d.status === 'resolved' ? '' : 'display:none'}">
+          <div class="grid2" style="gap:14px">
+            <div><label class="lbl">Resolved on</label><input type="date" class="inp" id="lsc-rdate" value="${lsEsc(d.resolvedDate || lsToday())}"></div>
+            <div><label class="lbl">What was done</label><input class="inp" id="lsc-resolution" value="${lsEsc(d.resolution || '')}" placeholder="e.g. replaced regulator washer"></div>
+          </div>
+        </div>
+        <div><label class="lbl">Add an update</label><input class="inp" id="lsc-note" placeholder="Optional note for the timeline"></div>
+      </div>
+      ${linked.length ? `<div style="font-size:12px;color:var(--muted)">Vendor visits: ${linked.map(v => lsFmt(v.date) + ' (' + LS_VSTATUS[v.status][0] + ')').join(' · ')}</div>` : ''}
+      ${log ? `<div><div class="lbl">Timeline</div>${log}</div>` : ''}
+    </div>
+    <div style="display:flex;gap:10px;margin-top:20px;justify-content:space-between;flex-wrap:wrap">
+      <div style="display:flex;gap:8px">${isNew ? '' : `<button class="btn btn-danger btn-sm" onclick="lsDeleteComplaint('${lsEsc(c.id)}')">Delete</button><button class="btn btn-ghost btn-sm" onclick="closeModal();lsOpenVisit('${lsEsc(c.barId)}', '', '${lsEsc(c.id)}', 'schedule')">Book vendor visit</button>`}</div>
+      <div style="display:flex;gap:10px"><button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" onclick="lsSaveComplaint()">Save</button></div>
+    </div>`, 560);
+}
+function lsCmpStatusChanged() {
+  const r = document.getElementById('lsc-res');
+  if (r) r.style.display = document.getElementById('lsc-status').value === 'resolved' ? '' : 'none';
+}
+
+async function lsSaveComplaint() {
+  const g = id => document.getElementById(id).value;
+  const barId = g('lsc-bar');
+  if (!barId) { alert('Choose a bar or store.'); return; }
+  if (!g('lsc-desc').trim() && !g('lsc-cat')) { alert('Describe the complaint.'); return; }
+  const id = g('lsc-id') || 'cmp:' + uid();
+  const old = lineService.find(r => r.id === id);
+  const now = new Date().toISOString(), by = lsUser();
+  const rec = Object.assign({}, old || { createdBy: by, createdAt: now, log: [] }, {
+    id, type: 'cmp', barId: String(barId), raised: g('lsc-raised') || lsToday(), category: g('lsc-cat'), priority: g('lsc-pri'),
+    reporter: g('lsc-rep').trim(), description: g('lsc-desc').trim(), status: g('lsc-status'), assignedTo: g('lsc-to').trim()
+  });
+  rec.log = (rec.log || []).slice();
+  if (!old) rec.log.push({ ts: now, by, text: 'Complaint logged: ' + rec.category });
+  else if (old.status !== rec.status) rec.log.push({ ts: now, by, text: 'Status: ' + LS_CSTATUS[old.status][0] + ' → ' + LS_CSTATUS[rec.status][0] });
+  if (rec.assignedTo && (!old || old.assignedTo !== rec.assignedTo)) { rec.assignedDate = rec.assignedDate || lsToday(); if (old) rec.log.push({ ts: now, by, text: 'Assigned to ' + rec.assignedTo }); }
+  if (rec.status === 'resolved') { rec.resolvedDate = g('lsc-rdate') || lsToday(); rec.resolution = g('lsc-resolution').trim(); }
+  else { rec.resolvedDate = ''; rec.resolution = ''; }
+  const note = g('lsc-note').trim();
+  if (note) rec.log.push({ ts: now, by, text: note });
+  closeModal();
+  await lsSave(rec);
+  logActivity('Line Service', `${lsBarName(rec.barId)} · complaint ${old ? 'updated' : 'logged'} · ${rec.category} · ${LS_CSTATUS[rec.status][0]}`);
+}
+async function lsDeleteComplaint(id) {
+  if (!confirm('Delete this complaint?')) return;
+  const c = lineService.find(r => r.id === id);
+  closeModal();
+  await lsRemove(id);
+  if (c) logActivity('Line Service', `${lsBarName(c.barId)} · complaint deleted · ${c.category}`);
+}
+
 // ── Nav ───────────────────────────────────────────────────────────────────
 const NAV = [
   {id:'dashboard', icon:'🏠', label:'Dashboard'},
@@ -1114,6 +1503,7 @@ const NAV = [
   {id:'ourbeers',   icon:'🍻', label:'Our Beers'},
   {id:'bars',      icon:'🏢', label:'Bars'},
   {id:'fieldops',  icon:'🔧', label:'Field Ops'},
+  {id:'lineservice', icon:'🧼', label:'Line Service'},
   {id:'ratecard',  icon:'💰', label:'Rate Card'},
   {id:'invoicing', icon:'🧾', label:'Invoicing'},
   {id:'activity',  icon:'📋', label:'Activity Log'},
@@ -1154,6 +1544,7 @@ function goTo(tab) {
   currentTab = tab;
   closeMobileNav();
   renderNav();
+  if (tab === 'lineservice') lsRefresh();
   renderPage();
 }
 
@@ -1190,6 +1581,7 @@ function _renderPage() {
     else if (currentTab==='ratecard') c.innerHTML = pageRateCard();
     else if (currentTab==='invoicing') c.innerHTML = pageInvoicing();
     else if (currentTab==='fieldops') c.innerHTML = pageFieldOps();
+    else if (currentTab==='lineservice') c.innerHTML = pageLineService();
     else if (currentTab==='activity') c.innerHTML = pageActivity();
   } catch(e) {
     console.error('Render error on tab', currentTab, e);
