@@ -1272,23 +1272,33 @@ function lsOverviewPeriods() {
 function lsOverviewHtml() {
   const periods = lsOverviewPeriods();
   const q = lsSearch.toLowerCase();
-  const barsList = lsBars(false).filter(b => !q || (b.barName + ' ' + (b.area || '')).toLowerCase().includes(q));
-  const done = lsVisits().filter(v => v.status === 'done');
-  const cell = (b, p) => done.filter(v => String(v.barId) === String(b.id) && v.date >= p.start && v.date <= p.end).length;
+  const first = periods[0].start, last = periods[periods.length - 1].end;
+  const activeBars = lsBars(false);
+  // line servicing only: complaint-only visits are not counted
+  const done = lsVisits().filter(v => v.status === 'done' && lsIsCleaning(v));
+  const taps = v => parseInt(v.lines, 10) || 0;
+  const inP = (v, p) => v.date >= p.start && v.date <= p.end;
+  // only bars that were serviced at least once in the periods shown
+  const barsList = activeBars.filter(b => done.some(v => String(v.barId) === String(b.id) && v.date >= first && v.date <= last))
+    .filter(b => !q || (b.barName + ' ' + (b.area || '')).toLowerCase().includes(q))
+    .sort((a, b) => a.barName.localeCompare(b.barName));
+  const tapTxt = n => n ? `<div style="font-size:11px;color:var(--muted);white-space:nowrap">${n} tap${n === 1 ? '' : 's'}</div>` : '';
   const trs = barsList.map(b => {
-    let total = 0;
+    let tv = 0, tt = 0;
     const tds = periods.map(p => {
-      const n = cell(b, p); total += n;
-      if (n) return `<td style="text-align:center">${lsChip(String(n), LS_GREEN)}</td>`;
+      const vs = done.filter(v => String(v.barId) === String(b.id) && inP(v, p)), n = vs.length, t = vs.reduce((x, v) => x + taps(v), 0);
+      tv += n; tt += t;
+      if (n) return `<td style="text-align:center">${lsChip(String(n), LS_GREEN)}${tapTxt(t)}</td>`;
       return `<td style="text-align:center;color:${p.past ? LS_RED : 'var(--muted)'}">${p.past ? '0' : '–'}</td>`;
     }).join('');
-    return `<tr><td style="font-weight:600;white-space:nowrap">${lsEsc(b.barName)}</td>${tds}<td style="text-align:center;font-weight:700">${total}</td></tr>`;
+    return `<tr><td style="font-weight:600;white-space:nowrap">${lsEsc(b.barName)}</td>${tds}<td style="text-align:center;font-weight:700">${tv}${tapTxt(tt)}</td></tr>`;
   }).join('');
   const sums = periods.map(p => {
-    const vs = done.filter(v => v.date >= p.start && v.date <= p.end && barsList.some(b => String(b.id) === String(v.barId)));
-    return { visits: vs.length, bars: new Set(vs.map(v => String(v.barId))).size };
+    const vs = done.filter(v => inP(v, p) && activeBars.some(b => String(b.id) === String(v.barId)));
+    return { visits: vs.length, taps: vs.reduce((x, v) => x + taps(v), 0), bars: new Set(vs.map(v => String(v.barId))).size };
   });
-  const foot = (label, f) => `<tr style="background:var(--hover);font-weight:700"><td>${label}</td>${sums.map(s => `<td style="text-align:center">${f(s)}</td>`).join('')}<td></td></tr>`;
+  const totV = sums.reduce((x, s) => x + s.visits, 0), totT = sums.reduce((x, s) => x + s.taps, 0);
+  const foot = (label, f, tot) => `<tr style="background:var(--hover);font-weight:700"><td>${label}</td>${sums.map(s => `<td style="text-align:center">${f(s)}</td>`).join('')}<td style="text-align:center">${tot === undefined ? '' : tot}</td></tr>`;
   const mode = (id, label) => `<button class="btn ${lsOvMode === id ? 'btn-primary' : 'btn-ghost'} btn-sm" onclick="lsOvMode='${id}';lsOvOffset=0;renderPage()">${label}</button>`;
   const head = periods.map(p => `<th style="text-align:center;${p.now ? 'color:var(--accent)' : ''};white-space:nowrap">${p.label}${p.sub ? '<div style="font-weight:500;text-transform:none;letter-spacing:0">' + p.sub + '</div>' : ''}</th>`).join('');
   return `
@@ -1300,10 +1310,10 @@ function lsOverviewHtml() {
     </div>
     <div class="card" style="padding:0"><div class="tbl-wrap"><table class="tbl">
       <thead><tr><th>Bar / Store</th>${head}<th style="text-align:center">Total</th></tr></thead>
-      <tbody>${trs || '<tr><td colspan="' + (periods.length + 2) + '" class="empty">Nothing matches.</td></tr>'}</tbody>
-      <tfoot>${foot('Visits', s => s.visits)}${foot('Bars serviced', s => s.bars + ' of ' + barsList.length)}${foot('Coverage', s => barsList.length ? Math.round(100 * s.bars / barsList.length) + '%' : '–')}</tfoot>
+      <tbody>${trs || '<tr><td colspan="' + (periods.length + 2) + '" class="empty">No bars were serviced in this period.</td></tr>'}</tbody>
+      <tfoot>${foot('Times serviced', s => s.visits, totV)}${foot('Taps serviced', s => s.taps, totT)}${foot('Bars serviced', s => s.bars + ' of ' + activeBars.length)}</tfoot>
     </table></div></div>
-    <div style="font-size:12px;color:var(--muted)">Number of completed visits per bar in each ${lsOvMode === 'week' ? 'week (Mon–Sun)' : 'month'}. A red 0 is a finished period with no visit. Active bars and stores only.</div>`;
+    <div style="font-size:12px;color:var(--muted)">Only bars serviced in the periods shown are listed. The green number is how many times the bar was serviced in each ${lsOvMode === 'week' ? 'week (Mon–Sun)' : 'month'}, with the taps serviced below it (from "Lines / taps serviced" on the visit). A red 0 is a finished period with no service. Complaint-only visits are not counted.</div>`;
 }
 
 // ── Visits ────────────────────────────────────────────────────────────────
