@@ -1237,7 +1237,7 @@ function lsScheduleHtml() {
       <td>${s.pending ? lsChip('Pending', LS_RED) : lsChip('Serviced', LS_GREEN)}</td>
       <td style="white-space:nowrap">
         ${s.booked ? `<button class="btn btn-ghost btn-sm" onclick="lsOpenVisit('${b.id}', '${s.booked.id}', '', '')">Edit visit</button>` : ''}
-        <button class="btn btn-primary btn-sm" onclick="lsOpenVisit('${b.id}', '', '', 'done')">Mark done</button>
+        ${s.booked ? `<button class="btn btn-primary btn-sm" onclick="lsOpenVisit('${b.id}', '${s.booked.id}', '', 'done')">Mark done</button>` : ''}
         <button class="btn btn-ghost btn-sm" onclick="lsVisitBar='${b.id}';lsVisitFilter='all';lsView='visits';renderPage()">History</button>
       </td>
     </tr>`;
@@ -1364,7 +1364,7 @@ function lsAddIssue() { document.getElementById('lsv-issues').insertAdjacentHTML
 // mode: 'schedule' | 'done' | '' (editing an existing visit)
 function lsOpenVisit(barId, visitId, _unused, mode) {
   let v = visitId ? lineService.find(r => r.id === visitId) : null;
-  let completing = false;
+  let completing = !!(v && mode === 'done' && v.status === 'scheduled');   // Mark done on a booked visit
   if (!v && mode === 'done' && barId) {          // completing a booked line-cleaning visit: use the earliest one
     const st = lsBarStatus(bars.find(b => String(b.id) === String(barId)) || { id: barId });
     if (st.scheduled) { v = st.scheduled; completing = true; }
