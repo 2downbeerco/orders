@@ -1116,7 +1116,7 @@ try { lineService = JSON.parse(localStorage.getItem('2down_line_service') || '[]
 let lsView = 'schedule', lsSearch = '', lsFilter = 'all', lsShowInactive = false;
 let lsCmpFilter = 'open', lsCmpSearch = '';
 let lsVisitFilter = 'all', lsVisitBar = '';
-let lsOvMode = 'week', lsOvOffset = 0;   // lsOvOffset = how many weeks / months the window is shifted back (0 = up to now)
+let lsOvMode = 'week', lsWeekOff = 0, lsMonthOff = 0;   // Overview: 0 = this week / this month, negative = earlier
 
 const LS_CATEGORIES = ['CO2 leakage', 'Beer frothing', 'Low gas pressure', 'Line leak', 'Flat beer', 'Off taste / dirty lines', 'Keg coupler issue', 'Tap / faucet issue', 'Other'];
 const LS_CYCLE_DAYS = 30;   // every bar and store must be serviced at least this often
@@ -1254,83 +1254,62 @@ function lsScheduleHtml() {
 
 // ── Overview: visits per bar by week or by month ───────────────────────────
 function lsMonday(s) { const [y, m, d] = s.split('-').map(Number); return lsAddDays(s, -((new Date(Date.UTC(y, m - 1, d)).getUTCDay() + 6) % 7)); }
-function lsOverviewPeriods() {
-  const t = lsToday(), out = [];
-  const short = s => new Date(s + 'T00:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+// One week (Mon–Sun) or one calendar month at a time, navigated like the Dashboard and Invoicing tabs
+function lsOvRange() {
+  const t = lsToday(), sh = (s, y) => new Date(s + 'T00:00:00').toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: y ? 'numeric' : undefined });
   if (lsOvMode === 'week') {
-    const cur = lsMonday(t);
-    for (let k = 7; k >= 0; k--) {
-      const start = lsAddDays(cur, 7 * (lsOvOffset - k)), end = lsAddDays(start, 6);
-      out.push({ start, end, label: short(start), sub: '– ' + short(end), now: t >= start && t <= end, past: end < t });
-    }
-  } else {
-    const [y, m] = t.split('-').map(Number);
-    for (let k = 5; k >= 0; k--) {
-      const d = new Date(Date.UTC(y, m - 1 + lsOvOffset - k, 1));
-      const start = d.toISOString().slice(0, 10), end = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).toISOString().slice(0, 10);
-      out.push({ start, end, label: d.toLocaleDateString('en-IN', { month: 'short', year: '2-digit', timeZone: 'UTC' }), sub: '', now: t >= start && t <= end, past: end < t });
-    }
+    const start = lsAddDays(lsMonday(t), 7 * lsWeekOff), end = lsAddDays(start, 6);
+    return { start, end, label: sh(start) + ' – ' + sh(end, true), current: lsWeekOff === 0 };
   }
-  return out;
-}
-function lsOvPick(v) {
-  if (!v) return;
-  const t = lsToday();
-  if (lsOvMode === 'week') lsOvOffset = Math.min(0, Math.round(lsDays(lsMonday(t), lsMonday(v)) / 7));
-  else { const [y, m] = v.split('-').map(Number), [ty, tm] = t.split('-').map(Number); lsOvOffset = Math.min(0, (y - ty) * 12 + (m - tm)); }
-  renderPage();
+  const [y, m] = t.split('-').map(Number), d = new Date(Date.UTC(y, m - 1 + lsMonthOff, 1));
+  const start = d.toISOString().slice(0, 10), end = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).toISOString().slice(0, 10);
+  return { start, end, label: d.toLocaleDateString('en-IN', { month: 'long', year: 'numeric', timeZone: 'UTC' }), current: lsMonthOff === 0 };
 }
 function lsOverviewHtml() {
-  const periods = lsOverviewPeriods();
-  const q = lsSearch.toLowerCase();
-  const first = periods[0].start, last = periods[periods.length - 1].end;
-  const activeBars = lsBars(false);
+  const R = lsOvRange(), q = lsSearch.toLowerCase();
+  const nav = (dir) => lsOvMode === 'week' ? `lsWeekOff${dir > 0 ? '++' : '--'}` : `lsMonthOff${dir > 0 ? '++' : '--'}`;
+  const reset = lsOvMode === 'week' ? 'lsWeekOff=0' : 'lsMonthOff=0';
   // line servicing only: complaint-only visits are not counted
-  const done = lsVisits().filter(v => v.status === 'done' && lsIsCleaning(v));
+  const vs = lsVisits().filter(v => v.status === 'done' && lsIsCleaning(v) && v.date >= R.start && v.date <= R.end);
   const taps = v => parseInt(v.lines, 10) || 0;
-  const inP = (v, p) => v.date >= p.start && v.date <= p.end;
-  // only bars that were serviced at least once in the periods shown
-  const barsList = activeBars.filter(b => done.some(v => String(v.barId) === String(b.id) && v.date >= first && v.date <= last))
-    .filter(b => !q || (b.barName + ' ' + (b.area || '')).toLowerCase().includes(q))
-    .sort((a, b) => a.barName.localeCompare(b.barName));
-  const tapTxt = n => n ? `<div style="font-size:11px;color:var(--muted);white-space:nowrap">${n} tap${n === 1 ? '' : 's'}</div>` : '';
-  const trs = barsList.map(b => {
-    let tv = 0, tt = 0;
-    const tds = periods.map(p => {
-      const vs = done.filter(v => String(v.barId) === String(b.id) && inP(v, p)), n = vs.length, t = vs.reduce((x, v) => x + taps(v), 0);
-      tv += n; tt += t;
-      if (n) return `<td style="text-align:center">${lsChip(String(n), LS_GREEN)}${tapTxt(t)}</td>`;
-      return `<td style="text-align:center;color:${p.past ? LS_RED : 'var(--muted)'}">${p.past ? '0' : '–'}</td>`;
-    }).join('');
-    return `<tr><td style="font-weight:600;white-space:nowrap">${lsEsc(b.barName)}</td>${tds}<td style="text-align:center;font-weight:700">${tv}${tapTxt(tt)}</td></tr>`;
+  const rows = lsBars(false).filter(b => !q || (b.barName + ' ' + (b.area || '')).toLowerCase().includes(q))
+    .map(b => { const mine = vs.filter(v => String(v.barId) === String(b.id)).sort((x, y) => x.date.localeCompare(y.date)); return { b, mine, n: mine.length, t: mine.reduce((x, v) => x + taps(v), 0) }; })
+    .filter(r => r.n).sort((x, y) => y.n - x.n || x.b.barName.localeCompare(y.b.barName));
+  const totN = rows.reduce((x, r) => x + r.n, 0), totT = rows.reduce((x, r) => x + r.t, 0);
+  const dshort = s => new Date(s + 'T00:00:00').toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
+  const trs = rows.map(r => `<tr>
+    <td style="font-weight:600">${lsEsc(r.b.barName)}<div style="font-size:12px;color:var(--muted);font-weight:400">${lsEsc(r.b.area || '')}</div></td>
+    <td style="text-align:center">${lsChip(String(r.n), LS_GREEN)}</td>
+    <td style="text-align:center;font-weight:600">${r.t || '—'}</td>
+    <td style="color:var(--muted)">${r.mine.map(v => dshort(v.date) + (taps(v) ? ' (' + taps(v) + ')' : '')).join(', ')}</td></tr>`).join('');
+  const weekOpts = Array.from({ length: 52 }, (_, i) => {
+    const off = -i, st = lsAddDays(lsMonday(lsToday()), 7 * off), en = lsAddDays(st, 6);
+    const f = (x, y) => new Date(x + 'T00:00:00').toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: y ? 'numeric' : undefined });
+    return `<option value="${off}" ${off === lsWeekOff ? 'selected' : ''}>${f(st)} – ${f(en, true)}</option>`;
   }).join('');
-  const sums = periods.map(p => {
-    const vs = done.filter(v => inP(v, p) && activeBars.some(b => String(b.id) === String(v.barId)));
-    return { visits: vs.length, taps: vs.reduce((x, v) => x + taps(v), 0), bars: new Set(vs.map(v => String(v.barId))).size };
-  });
-  const totV = sums.reduce((x, s) => x + s.visits, 0), totT = sums.reduce((x, s) => x + s.taps, 0);
-  const foot = (label, f, tot) => `<tr style="background:var(--hover);font-weight:700"><td>${label}</td>${sums.map(s => `<td style="text-align:center">${f(s)}</td>`).join('')}<td style="text-align:center">${tot === undefined ? '' : tot}</td></tr>`;
-  // jump to a chosen week or month: it becomes the last column shown
-  const lastP = periods[periods.length - 1];
-  const picker = lsOvMode === 'week'
-    ? `<label style="font-size:13px;color:var(--muted);display:flex;gap:6px;align-items:center">Up to week of <input type="date" class="inp" style="width:150px" max="${lsToday()}" value="${lastP.start}" onchange="lsOvPick(this.value)"></label>`
-    : `<label style="font-size:13px;color:var(--muted);display:flex;gap:6px;align-items:center">Up to month <input type="month" class="inp" style="width:150px" max="${lsToday().slice(0, 7)}" value="${lastP.start.slice(0, 7)}" onchange="lsOvPick(this.value)"></label>`;
-  const mode = (id, label) => `<button class="btn ${lsOvMode === id ? 'btn-primary' : 'btn-ghost'} btn-sm" onclick="lsOvMode='${id}';lsOvOffset=0;renderPage()">${label}</button>`;
-  const head = periods.map(p => `<th style="text-align:center;${p.now ? 'color:var(--accent)' : ''};white-space:nowrap">${p.label}${p.sub ? '<div style="font-weight:500;text-transform:none;letter-spacing:0">' + p.sub + '</div>' : ''}</th>`).join('');
+  const label = lsOvMode === 'week'
+    ? `<select class="inp" style="width:210px;font-weight:600;font-size:13px" onchange="lsWeekOff=parseInt(this.value);renderPage()">${weekOpts}</select>`
+    : `<div style="font-weight:600;font-size:14px;min-width:150px;text-align:center">${R.label}</div>`;
+  const tog = (id, text) => `<button class="btn btn-sm ${lsOvMode === id ? 'btn-primary' : 'btn-ghost'}" onclick="lsOvMode='${id}';renderPage()" style="border:none;padding:5px 14px;font-size:12px">${text}</button>`;
   return `
-    <div style="display:flex;gap:8px;align-items:center;margin-bottom:14px;flex-wrap:wrap">
-      ${mode('week', 'Weekly')}${mode('month', 'Monthly')}
-      <button class="btn btn-ghost btn-sm" onclick="lsOvOffset-=${lsOvMode === 'week' ? 8 : 6};renderPage()">‹ Earlier</button>
-      <button class="btn btn-ghost btn-sm" ${lsOvOffset >= 0 ? 'disabled style="opacity:.4"' : ''} onclick="lsOvOffset=Math.min(0,lsOvOffset+${lsOvMode === 'week' ? 8 : 6});renderPage()">Later ›</button>
-      ${picker}
-      <input class="inp" style="width:220px;margin-left:auto" placeholder="Search bar or store…" value="${lsEsc(lsSearch)}" id="ls-search" oninput="lsSearch=this.value;renderPage();var e=document.getElementById('ls-search');if(e){e.focus();e.setSelectionRange(e.value.length,e.value.length)}">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;flex-wrap:wrap;gap:10px">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <button class="btn btn-ghost" onclick="${nav(-1)};renderPage()" style="padding:6px 12px;font-size:16px">&#8249;</button>
+        ${label}
+        <button class="btn btn-ghost" onclick="${R.current ? '' : nav(1) + ';renderPage()'}" style="padding:6px 12px;font-size:16px;${R.current ? 'opacity:0.3;cursor:default' : ''}">&#8250;</button>
+        ${R.current ? '' : `<button class="btn btn-ghost btn-sm" onclick="${reset};renderPage()">This ${lsOvMode === 'week' ? 'Week' : 'Month'}</button>`}
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <input class="inp" style="width:200px" placeholder="Search bar or store…" value="${lsEsc(lsSearch)}" id="ls-search" oninput="lsSearch=this.value;renderPage();var e=document.getElementById('ls-search');if(e){e.focus();e.setSelectionRange(e.value.length,e.value.length)}">
+        <div style="display:flex;gap:2px;background:var(--hover);border-radius:8px;padding:3px">${tog('week', 'Week')}${tog('month', 'Month')}</div>
+      </div>
     </div>
     <div class="card" style="padding:0"><div class="tbl-wrap"><table class="tbl">
-      <thead><tr><th>Bar / Store</th>${head}<th style="text-align:center">Total</th></tr></thead>
-      <tbody>${trs || '<tr><td colspan="' + (periods.length + 2) + '" class="empty">No bars were serviced in this period.</td></tr>'}</tbody>
-      <tfoot>${foot('Times serviced', s => s.visits, totV)}${foot('Taps serviced', s => s.taps, totT)}${foot('Bars serviced', s => s.bars + ' of ' + activeBars.length)}</tfoot>
+      <thead><tr><th>Bar / Store</th><th style="text-align:center">Times serviced</th><th style="text-align:center">Taps serviced</th><th>Serviced on (taps)</th></tr></thead>
+      <tbody>${trs || '<tr><td colspan="4" class="empty">No bars were serviced in this ' + lsOvMode + '.</td></tr>'}</tbody>
+      ${rows.length ? `<tfoot><tr style="background:var(--hover);font-weight:700"><td>${rows.length} bar${rows.length === 1 ? '' : 's'} serviced</td><td style="text-align:center">${totN}</td><td style="text-align:center">${totT}</td><td></td></tr></tfoot>` : ''}
     </table></div></div>
-    <div style="font-size:12px;color:var(--muted)">Only bars serviced in the periods shown are listed. The green number is how many times the bar was serviced in each ${lsOvMode === 'week' ? 'week (Mon–Sun)' : 'month'}, with the taps serviced below it (from "Lines / taps serviced" on the visit). A red 0 is a finished period with no service. Complaint-only visits are not counted.</div>`;
+    <div style="font-size:12px;color:var(--muted)">Only bars serviced in the selected ${lsOvMode} are listed. Taps come from "Lines / taps serviced" on each visit. Complaint-only visits are not counted.</div>`;
 }
 
 // ── Visits ────────────────────────────────────────────────────────────────
