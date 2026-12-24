@@ -6202,6 +6202,7 @@ function pageInvoicing() {
       <div class="empty">No orders for this ${invView}</div>`;
   }
 
+  window._tallyOrders = tabOrders;
   const rows = tabOrders.map(o => {
     const b = bars.find(x=>x.id===o.barId)||{barName:'Unknown'};
     const rc = rateCard[b.id] || {};
@@ -6334,6 +6335,7 @@ function pageInvoicing() {
     <div style="display:flex;gap:8px;align-items:center;margin-bottom:16px;flex-wrap:wrap">
       ${periodNav}
       <div style="margin-left:auto;display:flex;align-items:center;gap:12px">
+        ${invEntityTab==='SAGA' ? `<button class="btn btn-ghost btn-sm" onclick="tallyOpenExport()">⬇ Export to Tally</button>` : ''}
         ${viewToggle}
         <span style="font-size:12px;color:var(--muted)">MRP = roundup(₹134.4 × 1.02 × litres) · SAGA service includes 18% GST</span>
       </div>
@@ -7112,6 +7114,86 @@ function invSoldEntry(key, label) {
         <button class="btn btn-primary btn-sm" onclick="savePatelHalf('${key}','lf',this)">Save</button></div></div>
     </div></div>`;
 }
+// ── Export to Tally (SAGA service invoices) ─────────────────────────────
+const TALLY_CFG = { company:'Saga Gypsy Beer Project', voucherType:'Sales', item:'Beverage Services', salesLedger:'Service Charges Received', cgst:'Cgst 9%', sgst:'Sgst 9%' };
+let _tallyRows = [];
+function tallyEsc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function tallyParty(b){ return (b && (b.tallyName || b.entity || b.barName)) || ''; }
+function tallySplit(total){
+  const net = Math.round(total/1.18*100)/100;
+  const cgst = Math.round((total-net)/2*100)/100;
+  const sgst = Math.round((total-net-cgst)*100)/100;
+  return { net, cgst, sgst, total: Math.round((net+cgst+sgst)*100)/100 };
+}
+function tallyOpenExport(){
+  const src = window._tallyOrders || [];
+  _tallyRows = src.map(o => {
+    const b = bars.find(x=>x.id===o.barId)||{};
+    const amt = invOrderBill(o).svc;
+    return { id:o.id, o, b, amt, done:(invData[o.id]||{}).tallyExported||'' };
+  }).filter(r => r.amt > 0).sort((a,c)=>String(a.o.deliveryDate).localeCompare(String(c.o.deliveryDate)));
+  _tallyRows.forEach(r => r.sel = !r.done);
+  tallyRenderModal();
+}
+function tallyRenderModal(){
+  const fmt = n => n.toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
+  const body = _tallyRows.length ? _tallyRows.map((r,i)=>{
+    const sp = tallySplit(r.amt);
+    return `<tr>
+      <td><input type="checkbox" ${r.sel?'checked':''} onchange="_tallyRows[${i}].sel=this.checked;tallyRenderModal()"></td>
+      <td style="font-size:12px;white-space:nowrap">${fmtDate(r.o.deliveryDate)}</td>
+      <td><div style="font-weight:600;font-size:13px">${tallyEsc(r.b.barName||'?')}</div>
+        <input class="inp" style="width:100%;min-width:230px;font-size:12px;padding:3px 6px;margin-top:3px" value="${tallyEsc(tallyParty(r.b))}" placeholder="Tally party ledger name" onchange="tallySetParty(${i},this.value)"></td>
+      <td style="text-align:right;font-family:monospace;font-size:12px">₹${fmt(sp.net)}<div style="color:var(--muted)">GST ${fmt(sp.cgst+sp.sgst)}</div></td>
+      <td style="text-align:right;font-family:monospace;font-weight:700">₹${fmt(sp.total)}</td>
+      <td style="font-size:11px">${r.done?`<span style="color:var(--green,#3fb950)">Exported ${tallyEsc(r.done)}</span>`:''}</td></tr>`;
+  }).join('') : '<tr><td colspan="6" class="empty">No SAGA service invoices in this period</td></tr>';
+  const n = _tallyRows.filter(r=>r.sel).length, tot = _tallyRows.filter(r=>r.sel).reduce((s,r)=>s+r.amt,0);
+  document.getElementById('modal-container').innerHTML = `<div class="modal-overlay" style="display:flex" onclick="if(event.target===this)closeModal()"><div class="modal-box" style="max-width:860px;width:96%;max-height:88vh;overflow:auto">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><h3 style="margin:0">Export to Tally — service invoices</h3><button class="btn btn-ghost btn-sm" onclick="closeModal()">✕</button></div>
+    <div style="font-size:12px;color:var(--muted);margin-bottom:12px">Company: <b>${tallyEsc(TALLY_CFG.company)}</b> · Sales voucher · ${tallyEsc(TALLY_CFG.item)} → ${tallyEsc(TALLY_CFG.salesLedger)} · ${tallyEsc(TALLY_CFG.cgst)} + ${tallyEsc(TALLY_CFG.sgst)}. Voucher numbers are left to Tally. Party names must match your Tally ledgers exactly; edits are saved on the bar.</div>
+    <table style="width:100%"><thead><tr><th></th><th>Delivered</th><th>Bar / Tally party ledger</th><th style="text-align:right">Taxable</th><th style="text-align:right">Invoice total</th><th></th></tr></thead><tbody>${body}</tbody></table>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:14px">
+      <div style="font-size:13px"><b>${n}</b> selected · ₹${fmt(tot)}</div>
+      <button class="btn btn-primary" ${n?'':'disabled'} onclick="tallyDownload()">Download Tally XML</button></div></div></div>`;
+}
+function tallySetParty(i, v){
+  const r = _tallyRows[i]; v = v.trim();
+  _tallyRows.forEach(x => { if (x.b.id === r.b.id) { x.b.tallyName = v; } });
+  try { sbUpsert('bars', String(r.b.id), r.b); } catch(_) {}
+  tallyRenderModal();
+}
+function tallyVoucherXml(r){
+  const sp = tallySplit(r.amt), o = r.o, d = String(o.deliveryDate).replace(/-/g,'').slice(0,8);
+  const party = tallyEsc(tallyParty(r.b));
+  const m = n => n.toFixed(2);
+  const desc = (o.items||[]).map(i => { const bn = (BEERS.find(x=>x.code===i.beer)||{}).name || i.beer; return `<BASICUSERDESCRIPTION>${tallyEsc(bn)} *${i.qty}</BASICUSERDESCRIPTION>`; }).join('');
+  return `<TALLYMESSAGE xmlns:UDF="TallyUDF"><VOUCHER VCHTYPE="${TALLY_CFG.voucherType}" ACTION="Create" OBJVIEW="Invoice Voucher View">
+<DATE>${d}</DATE><EFFECTIVEDATE>${d}</EFFECTIVEDATE><VOUCHERTYPENAME>${TALLY_CFG.voucherType}</VOUCHERTYPENAME>
+<PARTYLEDGERNAME>${party}</PARTYLEDGERNAME><PARTYNAME>${party}</PARTYNAME><PERSISTEDVIEW>Invoice Voucher View</PERSISTEDVIEW><ISINVOICE>Yes</ISINVOICE>
+<NARRATION>Dashboard order ${tallyEsc(o.id)}</NARRATION>
+<ALLLEDGERENTRIES.LIST><LEDGERNAME>${party}</LEDGERNAME><ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE><ISPARTYLEDGER>Yes</ISPARTYLEDGER><AMOUNT>-${m(sp.total)}</AMOUNT></ALLLEDGERENTRIES.LIST>
+<ALLINVENTORYENTRIES.LIST><STOCKITEMNAME>${tallyEsc(TALLY_CFG.item)}</STOCKITEMNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>${desc?`<BASICUSERDESCRIPTION.LIST TYPE="String">${desc}</BASICUSERDESCRIPTION.LIST>`:''}<AMOUNT>${m(sp.net)}</AMOUNT>
+<ACCOUNTINGALLOCATIONS.LIST><LEDGERNAME>${tallyEsc(TALLY_CFG.salesLedger)}</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><AMOUNT>${m(sp.net)}</AMOUNT></ACCOUNTINGALLOCATIONS.LIST></ALLINVENTORYENTRIES.LIST>
+<ALLLEDGERENTRIES.LIST><LEDGERNAME>${tallyEsc(TALLY_CFG.cgst)}</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><AMOUNT>${m(sp.cgst)}</AMOUNT></ALLLEDGERENTRIES.LIST>
+<ALLLEDGERENTRIES.LIST><LEDGERNAME>${tallyEsc(TALLY_CFG.sgst)}</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><AMOUNT>${m(sp.sgst)}</AMOUNT></ALLLEDGERENTRIES.LIST>
+</VOUCHER></TALLYMESSAGE>`;
+}
+function tallyBuildXml(rows){
+  return `<ENVELOPE><HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER><BODY><IMPORTDATA><REQUESTDESC><REPORTNAME>Vouchers</REPORTNAME><STATICVARIABLES><SVCURRENTCOMPANY>${tallyEsc(TALLY_CFG.company)}</SVCURRENTCOMPANY></STATICVARIABLES></REQUESTDESC><REQUESTDATA>\n${rows.map(tallyVoucherXml).join('\n')}\n</REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>`;
+}
+function tallyDownload(){
+  const rows = _tallyRows.filter(r=>r.sel);
+  const missing = rows.filter(r=>!tallyParty(r.b));
+  if (missing.length) { alert('Enter the Tally party name for: ' + missing.map(r=>r.b.barName).join(', ')); return; }
+  const today = new Date().toISOString().slice(0,10);
+  const blob = new Blob([tallyBuildXml(rows)], {type:'application/xml'});
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+  a.download = `tally-service-invoices-${today}.xml`; document.body.appendChild(a); a.click(); a.remove();
+  rows.forEach(r => { if (!invData[r.id]) invData[r.id] = {}; invData[r.id].tallyExported = today; });
+  saveInvData(); closeModal(); _renderPage();
+}
+
 function invOrderBill(o) {
   const hist = HISTORICAL_INV_DATA[o.id];
   const inv = invData[o.id]||{};
