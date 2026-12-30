@@ -6335,7 +6335,7 @@ function pageInvoicing() {
     <div style="display:flex;gap:8px;align-items:center;margin-bottom:16px;flex-wrap:wrap">
       ${periodNav}
       <div style="margin-left:auto;display:flex;align-items:center;gap:12px">
-        ${invEntityTab==='SAGA' ? `<button class="btn btn-ghost btn-sm" onclick="tallyOpenExport()">⬇ Export to Tally</button>` : ''}
+        ${(invEntityTab==='SAGA'||invEntityTab==='TWODOWN') ? `<button class="btn btn-ghost btn-sm" onclick="tallyOpenExport('${invEntityTab}')">⬇ Export to Tally</button>` : ''}
         ${viewToggle}
         <span style="font-size:12px;color:var(--muted)">MRP = roundup(₹134.4 × 1.02 × litres) · SAGA service includes 18% GST</span>
       </div>
@@ -7115,11 +7115,19 @@ function invSoldEntry(key, label) {
     </div></div>`;
 }
 // ── Export to Tally (SAGA service invoices) ─────────────────────────────
-const TALLY_CFG = { company:'Saga Gypsy Beer Project', voucherType:'Sales', item:'Beverage Services', salesLedger:'Service Charges Received', cgst:'Cgst 9%', sgst:'Sgst 9%' };
+const TALLY_DEFAULTS = {
+  SAGA:    { company:'Saga Gypsy Beer Project', voucherType:'Sales', item:'Beverage Services', salesLedger:'Service Charges Received', cgst:'Cgst 9%', sgst:'Sgst 9%', gst:true },
+  TWODOWN: { company:'Two Down Hospitality Pvt. Ltd.',  voucherType:'Sales', item:'Beverage Services', salesLedger:'Service Charges Received', cgst:'', sgst:'', gst:false }
+};
+let _tallyEnt = 'SAGA';
+function tallyCfg(){ let o = {}; try { o = JSON.parse(localStorage.getItem('2down_tally_cfg_'+_tallyEnt)||'{}')||{}; } catch(_){} return Object.assign({}, TALLY_DEFAULTS[_tallyEnt], o); }
+function tallySetCfg(k, v){ let o = {}; try { o = JSON.parse(localStorage.getItem('2down_tally_cfg_'+_tallyEnt)||'{}')||{}; } catch(_){} o[k] = v.trim(); localStorage.setItem('2down_tally_cfg_'+_tallyEnt, JSON.stringify(o)); tallyRenderModal(); }
 const TALLY_LEDGERS_SEED = ["Aditya Birla New Age Restaurants and Cafe", "Apeejay Surendra Park Hotels (Someplace Else)", "Auriga Hospitality (Bonobo)", "Border Bean Barbecue", "Eddies Hospitality", "Emerald Dreamz LLP (Vice Juhu)", "Flavour Pot Foods LLP (Taftoon BKC)", "Goatbrew LLP", "Gourmet Investments Private Limited (Andheri West)", "GOURMET INVESTMENTS PRIVATE LIMITED (Khar West)", "GOURMET INVESTMENTS PRIVATE LIMITED (Lower Parel)", "Gourmet Investments Private Limited (PFC Borivali)", "Hops Kitchen and Bar (Hops Malad)", "Hops Kitchen and Bar (Hops Versova)", "Hunger Inc Hospitality (The Bombay Canteen)", "Iceburg Hospitality & Entertainment LLP", "Impresario Entertainment and Hospitality(Boss BBQ)", "Inkytales Hospitality LLP (Kerala Quarters)", "Kraft Minds Hospitality Private Limited (Thundergun)", "Midas Touch (The Berliner Bar)", "Mohamed Hussain Habib Pathan (TAB)", "Neighbourhood Hospitality (Woodside Inn Bandra)", "Neighbourhood Hospitality (Woodside Inn Colaba)", "Neighbourhood Hospitality (Woodside Inn Oshiwara)", "Nisa Experience LLP (KMC Fort)", "Nisa Experience LLP (KMC Vikhroli)", "Pass Code Hospitality Private Limited", "Rickys Bar and Kitchen (Ricky's)", "Rivoli Hospitality LLP (Papi)", "Rupa Food & Hospitality (Piccolino)", "Samvirat Properties (Sammy Sosa Oshiwara)", "Santosh Mayekar (The Den)", "Sthamba (Cafe & Brewery)", "Susons Hotels Pvt Ltd (Gulp)", "The Competent Hotel Private Limited", "Thrst Taproom Private Limited", "Toast Ventures Private Limited (Steam Room Andheri)", "Ventura Foodworks and Hospitality Services (SSB)", "Yazu Hospitality Private Limited (KICO)"];
 const TALLY_NAME_SEED = {"58": "Border Bean Barbecue", "17": "Impresario Entertainment and Hospitality(Boss BBQ)", "4": "Auriga Hospitality (Bonobo)", "26": "Eddies Hospitality", "66": "Aditya Birla New Age Restaurants and Cafe", "1784619783868": "Goatbrew LLP", "51": "Gourmet Investments Private Limited (Andheri West)", "67": "Gourmet Investments Private Limited (PFC Borivali)", "41": "GOURMET INVESTMENTS PRIVATE LIMITED (Khar West)", "32": "GOURMET INVESTMENTS PRIVATE LIMITED (Lower Parel)", "62": "Hops Kitchen and Bar (Hops Malad)", "49": "Hops Kitchen and Bar (Hops Versova)", "13": "Hunger Inc Hospitality (The Bombay Canteen)", "68": "Inkytales Hospitality LLP (Kerala Quarters)", "1793089667728": "Kraft Minds Hospitality Private Limited (Thundergun)", "31": "Midas Touch (The Berliner Bar)", "76": "Mohamed Hussain Habib Pathan (TAB)", "2": "Neighbourhood Hospitality (Woodside Inn Bandra)", "1": "Neighbourhood Hospitality (Woodside Inn Colaba)", "3": "Neighbourhood Hospitality (Woodside Inn Oshiwara)", "1794392845520": "Nisa Experience LLP (KMC Fort)", "1794393021069": "Nisa Experience LLP (KMC Vikhroli)", "55": "Pass Code Hospitality Private Limited", "70": "Rivoli Hospitality LLP (Papi)", "1792572148934": "Rupa Food & Hospitality (Piccolino)", "39": "Rickys Bar and Kitchen (Ricky's)", "10": "Samvirat Properties (Sammy Sosa Oshiwara)", "54": "Ventura Foodworks and Hospitality Services (SSB)", "37": "Santosh Mayekar (The Den)", "65": "Sthamba (Cafe & Brewery)", "87": "Susons Hotels Pvt Ltd (Gulp)", "1781074203029": "The Competent Hotel Private Limited", "1787719115325": "Thrst Taproom Private Limited", "1797401932796": "Toast Ventures Private Limited (Steam Room Andheri)", "47": "Yazu Hospitality Private Limited (KICO)", "12": "Apeejay Surendra Park Hotels (Someplace Else)", "35": "Flavour Pot Foods LLP (Taftoon BKC)", "1796641248659": "Emerald Dreamz LLP (Vice Juhu)"};
 function tallyNorm(s){ return String(s||'').toLowerCase().replace(/&/g,'and').replace(/[^a-z0-9]/g,''); }
-function tallyLedgers(){ try { const l = JSON.parse(localStorage.getItem('2down_tally_ledgers')||'null'); if (Array.isArray(l) && l.length) return l; } catch(_){} return TALLY_LEDGERS_SEED; }
+function tallyLedKey(){ return _tallyEnt==='SAGA' ? '2down_tally_ledgers' : '2down_tally_ledgers_'+_tallyEnt; }
+function tallyLedgers(){ try { const l = JSON.parse(localStorage.getItem(tallyLedKey())||'null'); if (Array.isArray(l) && l.length) return l; } catch(_){} return _tallyEnt==='SAGA' ? TALLY_LEDGERS_SEED : []; }
+function tallyHasList(){ return tallyLedgers().length > 0; }
 function tallyOnList(name){ const n = tallyNorm(name); return !!n && tallyLedgers().some(l => tallyNorm(l) === n); }
 function tallyExact(name){ const n = tallyNorm(name); return tallyLedgers().find(l => tallyNorm(l) === n) || name; }   // use Tally's own spelling
 function tallySuggest(b){
@@ -7131,19 +7139,21 @@ function tallySuggest(b){
 function tallyPasteList(){
   const el = document.getElementById('tally-paste'); if (!el) return;
   const lines = el.value.split(/\r?\n/).map(x=>x.split('\t')[0].trim()).filter(x=>x && !/^(particulars|grand total|sundry debtors|closing balance|debit|credit)$/i.test(x));
-  if (lines.length) { localStorage.setItem('2down_tally_ledgers', JSON.stringify(lines)); }
+  if (lines.length) { localStorage.setItem(tallyLedKey(), JSON.stringify(lines)); }
   tallyRenderModal();
 }
 let _tallyRows = [];
 function tallyEsc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
-function tallyParty(b){ if (!b) return ''; const raw = b.tallyName || TALLY_NAME_SEED[String(b.id)] || b.entity || b.barName || ''; return tallyOnList(raw) ? tallyExact(raw) : raw; }
+function tallyParty(b){ if (!b) return ''; const raw = (_tallyEnt==='TWODOWN' && b.tallyNameTD) || b.tallyName || TALLY_NAME_SEED[String(b.id)] || b.entity || b.barName || ''; return tallyOnList(raw) ? tallyExact(raw) : raw; }
 function tallySplit(total){
+  if (!tallyCfg().gst) return { net: Math.round(total*100)/100, cgst:0, sgst:0, total: Math.round(total*100)/100 };
   const net = Math.round(total/1.18*100)/100;
   const cgst = Math.round((total-net)/2*100)/100;
   const sgst = Math.round((total-net-cgst)*100)/100;
   return { net, cgst, sgst, total: Math.round((net+cgst+sgst)*100)/100 };
 }
-function tallyOpenExport(){
+function tallyOpenExport(ent){
+  _tallyEnt = ent==='TWODOWN' ? 'TWODOWN' : 'SAGA';
   const src = window._tallyOrders || [];
   _tallyRows = src.map(o => {
     const b = bars.find(x=>x.id===o.barId)||{};
@@ -7162,7 +7172,7 @@ function tallyRenderModal(){
       <td style="font-size:12px;white-space:nowrap">${fmtDate(r.o.deliveryDate)}</td>
       <td><div style="font-weight:600;font-size:13px">${tallyEsc(r.b.barName||'?')}</div>
         <input class="inp" list="tally-dl" style="width:100%;min-width:230px;font-size:12px;padding:3px 6px;margin-top:3px" value="${tallyEsc(tallyParty(r.b))}" placeholder="Tally party ledger name" onchange="tallySetParty(${i},this.value)">
-        ${tallyOnList(tallyParty(r.b)) ? '<div style="font-size:11px;color:var(--green,#3fb950);margin-top:2px">✓ matches a Tally ledger</div>'
+        ${!tallyHasList() ? '<div style="font-size:11px;color:var(--muted);margin-top:2px">Paste the Tally ledger list below to check this name</div>' : tallyOnList(tallyParty(r.b)) ? '<div style="font-size:11px;color:var(--green,#3fb950);margin-top:2px">✓ matches a Tally ledger</div>'
           : `<div style="font-size:11px;color:var(--red);margin-top:2px">New ledger — will be created in Tally${tallySuggest(r.b)?` · did you mean <a href="#" onclick="tallySetParty(${i},${tallyEsc(JSON.stringify(tallySuggest(r.b))).replace(/'/g,'&#39;')});return false">${tallyEsc(tallySuggest(r.b))}</a>?`:''}</div>`}</td>
       <td style="text-align:right;font-family:monospace;font-size:12px">₹${fmt(sp.net)}<div style="color:var(--muted)">GST ${fmt(sp.cgst+sp.sgst)}</div></td>
       <td style="text-align:right;font-family:monospace;font-weight:700">₹${fmt(sp.total)}</td>
@@ -7170,8 +7180,13 @@ function tallyRenderModal(){
   }).join('') : '<tr><td colspan="6" class="empty">No SAGA service invoices in this period</td></tr>';
   const n = _tallyRows.filter(r=>r.sel).length, tot = _tallyRows.filter(r=>r.sel).reduce((s,r)=>s+r.amt,0);
   document.getElementById('modal-container').innerHTML = `<div class="modal-overlay" style="display:flex" onclick="if(event.target===this)closeModal()"><div class="modal-box" style="max-width:860px;width:96%;max-height:88vh;overflow:auto">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><h3 style="margin:0">Export to Tally — service invoices</h3><button class="btn btn-ghost btn-sm" onclick="closeModal()">✕</button></div>
-    <div style="font-size:12px;color:var(--muted);margin-bottom:12px">Company: <b>${tallyEsc(TALLY_CFG.company)}</b> · Sales voucher · ${tallyEsc(TALLY_CFG.item)} → ${tallyEsc(TALLY_CFG.salesLedger)} · ${tallyEsc(TALLY_CFG.cgst)} + ${tallyEsc(TALLY_CFG.sgst)}. Voucher numbers are left to Tally. Party names must match your Tally ledgers exactly; edits are saved on the bar.</div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><h3 style="margin:0">Export to Tally — ${_tallyEnt==='SAGA'?'Saga Gypsy':'Two Down'} service invoices</h3><button class="btn btn-ghost btn-sm" onclick="closeModal()">✕</button></div>
+    <div style="font-size:12px;color:var(--muted);margin-bottom:8px">Sales voucher · ${tallyCfg().gst?'18% GST split into Cgst + Sgst':'no GST lines (as billed in the Invoicing tab)'} · voucher numbers left to Tally · party names must match your Tally ledgers exactly (edits are saved on the bar).</div>
+    <details style="margin-bottom:10px"><summary style="cursor:pointer;font-size:12px;color:var(--muted)">Tally company &amp; ledger names: <b>${tallyEsc(tallyCfg().company)}</b> · ${tallyEsc(tallyCfg().item)} → ${tallyEsc(tallyCfg().salesLedger)}</summary>
+      <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-top:8px">
+        ${[['company','Tally company'],['item','Service item'],['salesLedger','Sales / income ledger']].concat(tallyCfg().gst?[['cgst','CGST ledger'],['sgst','SGST ledger']]:[]).map(([k,l])=>`<label style="font-size:11px;color:var(--muted)">${l}<input class="inp" style="width:100%;font-size:12px;padding:3px 6px" value="${tallyEsc(tallyCfg()[k])}" onchange="tallySetCfg('${k}',this.value)"></label>`).join('')}
+      </div></details>
+
     <datalist id="tally-dl">${tallyLedgers().map(l=>`<option value="${tallyEsc(l)}">`).join('')}</datalist>
     <details style="margin-bottom:12px"><summary style="cursor:pointer;font-size:12px;color:var(--muted)">Tally ledger list: ${tallyLedgers().length} Sundry Debtors loaded — update it</summary>
       <div style="font-size:12px;color:var(--muted);margin:6px 0">In Tally: Display More Reports → Account Books/ List of Accounts → Sundry Debtors, select the names and copy, or paste the first column of the Group Summary export.</div>
@@ -7184,7 +7199,7 @@ function tallyRenderModal(){
 }
 function tallySetParty(i, v){
   const r = _tallyRows[i]; v = v.trim();
-  _tallyRows.forEach(x => { if (x.b.id === r.b.id) { x.b.tallyName = v; } });
+  _tallyRows.forEach(x => { if (x.b.id === r.b.id) { if (_tallyEnt==='TWODOWN') x.b.tallyNameTD = v; else x.b.tallyName = v; } });
   try { sbUpsert('bars', String(r.b.id), r.b); } catch(_) {}
   tallyRenderModal();
 }
@@ -7193,15 +7208,15 @@ function tallyVoucherXml(r){
   const party = tallyEsc(tallyParty(r.b));
   const m = n => n.toFixed(2);
   const desc = (o.items||[]).map(i => { const bn = (BEERS.find(x=>x.code===i.beer)||{}).name || i.beer; return `<BASICUSERDESCRIPTION>${tallyEsc(bn)} *${i.qty}</BASICUSERDESCRIPTION>`; }).join('');
-  return `<TALLYMESSAGE xmlns:UDF="TallyUDF"><VOUCHER VCHTYPE="${TALLY_CFG.voucherType}" ACTION="Create" OBJVIEW="Invoice Voucher View">
-<DATE>${d}</DATE><EFFECTIVEDATE>${d}</EFFECTIVEDATE><VOUCHERTYPENAME>${TALLY_CFG.voucherType}</VOUCHERTYPENAME>
+  return `<TALLYMESSAGE xmlns:UDF="TallyUDF"><VOUCHER VCHTYPE="${tallyCfg().voucherType}" ACTION="Create" OBJVIEW="Invoice Voucher View">
+<DATE>${d}</DATE><EFFECTIVEDATE>${d}</EFFECTIVEDATE><VOUCHERTYPENAME>${tallyCfg().voucherType}</VOUCHERTYPENAME>
 <PARTYLEDGERNAME>${party}</PARTYLEDGERNAME><PARTYNAME>${party}</PARTYNAME><PERSISTEDVIEW>Invoice Voucher View</PERSISTEDVIEW><ISINVOICE>Yes</ISINVOICE>
 <NARRATION>Dashboard order ${tallyEsc(o.id)}</NARRATION>
 <ALLLEDGERENTRIES.LIST><LEDGERNAME>${party}</LEDGERNAME><ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE><ISPARTYLEDGER>Yes</ISPARTYLEDGER><AMOUNT>-${m(sp.total)}</AMOUNT></ALLLEDGERENTRIES.LIST>
-<ALLINVENTORYENTRIES.LIST><STOCKITEMNAME>${tallyEsc(TALLY_CFG.item)}</STOCKITEMNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>${desc?`<BASICUSERDESCRIPTION.LIST TYPE="String">${desc}</BASICUSERDESCRIPTION.LIST>`:''}<AMOUNT>${m(sp.net)}</AMOUNT>
-<ACCOUNTINGALLOCATIONS.LIST><LEDGERNAME>${tallyEsc(TALLY_CFG.salesLedger)}</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><AMOUNT>${m(sp.net)}</AMOUNT></ACCOUNTINGALLOCATIONS.LIST></ALLINVENTORYENTRIES.LIST>
-<ALLLEDGERENTRIES.LIST><LEDGERNAME>${tallyEsc(TALLY_CFG.cgst)}</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><AMOUNT>${m(sp.cgst)}</AMOUNT></ALLLEDGERENTRIES.LIST>
-<ALLLEDGERENTRIES.LIST><LEDGERNAME>${tallyEsc(TALLY_CFG.sgst)}</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><AMOUNT>${m(sp.sgst)}</AMOUNT></ALLLEDGERENTRIES.LIST>
+<ALLINVENTORYENTRIES.LIST><STOCKITEMNAME>${tallyEsc(tallyCfg().item)}</STOCKITEMNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>${desc?`<BASICUSERDESCRIPTION.LIST TYPE="String">${desc}</BASICUSERDESCRIPTION.LIST>`:''}<AMOUNT>${m(sp.net)}</AMOUNT>
+<ACCOUNTINGALLOCATIONS.LIST><LEDGERNAME>${tallyEsc(tallyCfg().salesLedger)}</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><AMOUNT>${m(sp.net)}</AMOUNT></ACCOUNTINGALLOCATIONS.LIST></ALLINVENTORYENTRIES.LIST>
+${tallyCfg().gst?`<ALLLEDGERENTRIES.LIST><LEDGERNAME>${tallyEsc(tallyCfg().cgst)}</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><AMOUNT>${m(sp.cgst)}</AMOUNT></ALLLEDGERENTRIES.LIST>
+<ALLLEDGERENTRIES.LIST><LEDGERNAME>${tallyEsc(tallyCfg().sgst)}</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><AMOUNT>${m(sp.sgst)}</AMOUNT></ALLLEDGERENTRIES.LIST>`:''}
 </VOUCHER></TALLYMESSAGE>`;
 }
 function tallyLedgerXml(name){
@@ -7209,8 +7224,8 @@ function tallyLedgerXml(name){
   return `<TALLYMESSAGE xmlns:UDF="TallyUDF"><LEDGER NAME="${n}" ACTION="Create"><NAME>${n}</NAME><PARENT>Sundry Debtors</PARENT><LANGUAGENAME.LIST><NAME.LIST TYPE="String"><NAME>${n}</NAME></NAME.LIST><LANGUAGEID>1033</LANGUAGEID></LANGUAGENAME.LIST></LEDGER></TALLYMESSAGE>`;
 }
 function tallyBuildXml(rows){
-  const newLedgers = [...new Set(rows.map(r=>tallyParty(r.b)).filter(n=>n && !tallyOnList(n)))];
-  return `<ENVELOPE><HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER><BODY><IMPORTDATA><REQUESTDESC><REPORTNAME>Vouchers</REPORTNAME><STATICVARIABLES><SVCURRENTCOMPANY>${tallyEsc(TALLY_CFG.company)}</SVCURRENTCOMPANY></STATICVARIABLES></REQUESTDESC><REQUESTDATA>\n${newLedgers.map(tallyLedgerXml).join('\n')}${newLedgers.length?'\n':''}${rows.map(tallyVoucherXml).join('\n')}\n</REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>`;
+  const newLedgers = [...new Set(rows.map(r=>tallyParty(r.b)).filter(n=>n && tallyHasList() && !tallyOnList(n)))];
+  return `<ENVELOPE><HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER><BODY><IMPORTDATA><REQUESTDESC><REPORTNAME>Vouchers</REPORTNAME><STATICVARIABLES><SVCURRENTCOMPANY>${tallyEsc(tallyCfg().company)}</SVCURRENTCOMPANY></STATICVARIABLES></REQUESTDESC><REQUESTDATA>\n${newLedgers.map(tallyLedgerXml).join('\n')}${newLedgers.length?'\n':''}${rows.map(tallyVoucherXml).join('\n')}\n</REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>`;
 }
 function tallyDownload(){
   const rows = _tallyRows.filter(r=>r.sel);
@@ -7220,8 +7235,8 @@ function tallyDownload(){
   const blob = new Blob([tallyBuildXml(rows)], {type:'application/xml'});
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
   a.download = `tally-service-invoices-${today}.xml`; document.body.appendChild(a); a.click(); a.remove();
-  const made = [...new Set(rows.map(r=>tallyParty(r.b)).filter(n=>n && !tallyOnList(n)))];
-  if (made.length) localStorage.setItem('2down_tally_ledgers', JSON.stringify([...tallyLedgers(), ...made]));
+  const made = [...new Set(rows.map(r=>tallyParty(r.b)).filter(n=>n && tallyHasList() && !tallyOnList(n)))];
+  if (made.length) localStorage.setItem(tallyLedKey(), JSON.stringify([...tallyLedgers(), ...made]));
   rows.forEach(r => { if (!invData[r.id]) invData[r.id] = {}; invData[r.id].tallyExported = today; });
   saveInvData(); closeModal(); _renderPage();
 }
