@@ -2686,7 +2686,7 @@ function pageDashboard() {
     const _patel = bars.find(b => (b.barName||'').toLowerCase().includes('patel provision'));
     const _fyBarIds = new Set(), _fyEvents = new Set(), _fyStores = new Set();
     // Stores: Patel, BW Khar and Downpour (billing differs between them; this only groups the Customers count)
-    const _isStore = o => (_patel && o.barId === _patel.id) || /^(bw khar|downpour|seasons wine)\b/i.test(((barById[o.barId]||{}).barName||'').trim());
+    const _isStore = o => (_patel && o.barId === _patel.id) || /^(bw khar|downpour|seasons wine|drifters kandivali)\b/i.test(((barById[o.barId]||{}).barName||'').trim());
     fyAssigned.forEach(o => {
       const b = barById[o.barId] || {};
       const _en = evName(o);
@@ -6163,13 +6163,13 @@ function pageInvoicing() {
   }
   // Other Stores (Downpour, Seasons Wine): same card-per-store layout as Per Bar
   if (invEntityTab === 'STORES') {
-    const storeOrders = filteredOrders.filter(o => { const b = bars.find(x=>x.id===o.barId)||{}; return /^(downpour|seasons wine)\b/i.test((b.barName||'').trim()); });
+    const storeOrders = filteredOrders.filter(o => { const b = bars.find(x=>x.id===o.barId)||{}; return /^(downpour|seasons wine|drifters kandivali)\b/i.test((b.barName||'').trim()); });
     return renderInvPerBar(weekLabel, weekOpts, isCurrentWeek, storeOrders, entityTabBar, viewToggle, periodNav, monthLabel, isCurrentMonth);
   }
   // Route to Per-Bar view
   if (invEntityTab === 'PERBAR') {
     // Stores (BW Khar, Downpour, Seasons Wine) have their own Stores tab, so they are not listed per bar
-    const barOnlyOrders = filteredOrders.filter(o => { const b = bars.find(x=>x.id===o.barId)||{}; return !/^(bw khar|downpour|seasons wine)\b/i.test((b.barName||'').trim()); });
+    const barOnlyOrders = filteredOrders.filter(o => { const b = bars.find(x=>x.id===o.barId)||{}; return !/^(bw khar|downpour|seasons wine|drifters kandivali)\b/i.test((b.barName||'').trim()); });
     return renderInvPerBar(weekLabel, weekOpts, isCurrentWeek, barOnlyOrders, entityTabBar, viewToggle, periodNav, monthLabel, isCurrentMonth);
   }
   // Route to Patel Provision Stores view
@@ -6186,7 +6186,7 @@ function pageInvoicing() {
     const entity = orderInvoiceEntity(o, b);
     const nm = (b.barName||'').trim();
     if (invEntityTab === 'BWKHAR') return /^bw khar\b/i.test(nm);
-    if (invEntityTab === 'STORES') return /^(downpour|seasons wine)\b/i.test(nm);
+    if (invEntityTab === 'STORES') return /^(downpour|seasons wine|drifters kandivali)\b/i.test(nm);
     return invEntityTab === 'SAGA' ? entity === 'SAGA GYPSY BEER PROJECT' : entity === 'TWO DOWN HOSPITALITY';
   });
 
@@ -6430,7 +6430,7 @@ function renderInvTotal(entityTabBar, viewToggle, periodNav, wStart, wEnd, mStar
     }
     totLitres += ordLitres(o);
     const isBw = isBwKhar(b);
-    const isOtherStore = /^(downpour|seasons wine)\b/i.test((b.barName||'').trim());
+    const isOtherStore = /^(downpour|seasons wine|drifters kandivali)\b/i.test((b.barName||'').trim());
     const t = isBw ? bwStream : isOtherStore ? otherStoreStream : (entity === SAGA ? barStream.saga : barStream.td);
     t.mrp += mrp; t.svc += svc; t.gst += gstIn(svc, entity);
     if (isBw) { const mk = String(o.deliveryDate||'').slice(0,7); bwBill[mk] = (bwBill[mk]||0) + mrp + svc; }
