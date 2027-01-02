@@ -6187,6 +6187,7 @@ function pageInvoicing() {
     const nm = (b.barName||'').trim();
     if (invEntityTab === 'BWKHAR') return /^bw khar\b/i.test(nm);
     if (invEntityTab === 'STORES') return /^(downpour|seasons wine|drifters kandivali)\b/i.test(nm);
+    if (/^bw khar\b/i.test(nm)) return false;   // BW Khar is a growler store: never listed under SAGA / Two Down
     return invEntityTab === 'SAGA' ? entity === 'SAGA GYPSY BEER PROJECT' : entity === 'TWO DOWN HOSPITALITY';
   });
 
